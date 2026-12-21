@@ -223,7 +223,7 @@ class TftEmulator:
             "remote_on_cd": 0, "shutdown_cd": 0, "seat_open_sec": 0,
             "weather_warn": 0, "festival_egg": 0,
             "nfc_learn_status": 0, "nfc_learn_cd": 0,
-            "head_lock_disabled": 0,
+            "head_lock_disabled": 0, "position_beam": 0,
             "boot_anim_mode": 0, "wallpaper_status": 0, "upgrade_status": 0, "upgrade_progress": 0,
             "unit_eu": 0, "handle_tip": 0, "pin_forbid_sec": 0, "hw_volt": 48,
         }
@@ -407,14 +407,18 @@ class TftEmulator:
             0x00882201: self._nos_status,                   # nitrogen_status (0=off, 1=disabled, 2=ready, 3=boosting)
             0x00EC3B01: self._nos_pct,                      # nitrogen_remaining_percentage (0..100%)
             0x00581601: 1 if self._nos_status == 3 else 0,  # nitrogen_boosting
-            0x00380E01: 1 if self._abs_enabled else 0,   # ABS status
-            0x00601801: 1 if self._tcs_enabled else 0,   # TCS status
-            0x00A82A01: 1 if self._ext["head_lock_disabled"] else 0,  # Headlock disabled / HHC indicator
-            0x004C1301: 1 if self._ble_connected else 0, # Bluetooth connected status
-            0x00A02801: 1 if self._ble_connected else 0, # bt_ble_connect_status
-            0x00A42901: 1 if self._ble_connected else 0, # bt_connect_status
-            0x00BC2F01: self._ext["bt_unlock"],          # bt_unlock_status
-            0x00AC2B01: self._ext["bt_music"],           # bt_music_status
+            # Exact power-page top status icon PIDs (verified from TFT param table):
+            0x00380E01: 0 if self._ext["energy_recover"] else 1,  # e_brake_forbidden (动能回收受限)
+            0x00601801: self._ext["power_limit"],                 # power_limit (小乌龟动力受限)
+            0x006C1B01: 1 if self._tcs_enabled else 0,            # tcs_onoff (TCS ON/OFF)
+            0x008C2301: 0 if self._abs_enabled else 1,            # abs_close_state (ABS 关闭)
+            0x004C1301: self._ext["head_lock_disabled"],          # head_lock_status (龙头锁禁用图标)
+            0x005C1701: self._ext["position_beam"],               # position_beam (绿色示廓灯图标)
+            0x00A82A01: 1 if self._ble_connected else 0,          # bt_music_connect_status (蓝牙音乐图标)
+            0x00A02801: 1 if self._ble_connected else 0,          # bt_ble_connect_status
+            0x00A42901: 1 if self._ble_connected else 0,          # bt_connect_status
+            0x00BC2F01: self._ext["bt_unlock"],                   # bt_unlock_status
+            0x00AC2B01: self._ext["bt_music"],                    # bt_music_status
             # MCU driving assist & power limit (一.1 & 一.2)
             0x00300C01: self._ext["ramp_assist"],        # drive_ramp_assist (H)
             0x00D83601: self._ext["hdc_status"],         # hdc_status
@@ -471,14 +475,12 @@ class TftEmulator:
             0x01384A02: self._charge_remain_min,         # Remaining charging time (minutes)
             0x00100401: self._clock_h,                   # Clock Hour
             0x00140501: self._clock_m,                   # Clock Minute
-            0x005C1701: 1 if self._gps_signal > 0 else 0,   # GPS locked indicator
             # 0x0C040420: GPS C/N0 thresholds: <=11 none, 12..17 weak, >=18 strong
             0x00CC3301: {0: 0, 1: 15, 2: 30}.get(self._gps_signal, 30),
             # 0x0C040448: GSM CSQ thresholds: 0 none, 1..10 weak, 11..20 mid, >=21 strong
             0x00D03401: {0: 0, 1: 5, 2: 15, 3: 22, 4: 31}.get(self._gsm_signal, 31),
-            0x006C1B01: temp_raw,
-            0x00F03C01: temp_raw,
-            0x00E43901: temp_raw,
+            0x00F03C01: 45,                                # real_max_speed
+            0x00E43901: 45,                                # magic_max_speed
             0x010C4301: self._weather_type if self._weather_enabled else 0xFF,  # Weather icon index (0..17)
             0x01104401: 1 if self._weather_enabled else 0,                      # Weather valid flag
             0x01144501: ((self._weather_temp_c + 50) & 0xFF) if self._weather_enabled else 0xFF,

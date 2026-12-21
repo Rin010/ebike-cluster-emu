@@ -1096,6 +1096,7 @@ class EmulatorSession:
                     "low_temp_warn": 1 if self.battery_temp_c < 5 else 0,
                     "bt_music": 1 if self.media_playing else 0,
                     "incoming_call": 1 if self.incoming_call else 0,
+                    "position_beam": 1 if (self.low_beam or self.high_beam) else 0,
                 },
             )
             self.tft_rev += 1
