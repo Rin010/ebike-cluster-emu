@@ -173,6 +173,8 @@ class SensorReq(BaseModel):
     weather_enabled: Optional[bool] = None
     weather_type: Optional[int] = None      # 0..6
     weather_temp_c: Optional[int] = None    # -20..50
+    nos_status: Optional[int] = None        # 0=off, 1=disabled, 2=ready, 3=boosting
+    nos_pct: Optional[int] = None           # 0..100
     action: Optional[str] = None            # "nfc_power" | "nfc_seat" | "incoming_call" | "hangup_call"
 
 
@@ -274,6 +276,8 @@ class EmulatorSession:
         self.weather_enabled: bool = True       # Weather widget visible
         self.weather_type: int = 1              # 1=晴 2=多云 3=阴 4=雨 5=雷阵雨 6=雪
         self.weather_temp_c: int = 23           # Outdoor weather temperature (C)
+        self.nos_status: int = 2                # 0=隐藏, 1=DISABLED, 2=READY, 3=BOOSTING
+        self.nos_pct: float = 100.0             # 0..100% nitrogen remaining
         self.incoming_call: bool = False        # BES2600 HFP incoming call state
         self.last_hw_pwm: Dict[str, int] = {}
 
@@ -1061,6 +1065,8 @@ class EmulatorSession:
                 weather_enabled=self.weather_enabled,
                 weather_type=self.weather_type,
                 weather_temp_c=self.weather_temp_c,
+                nos_status=self.nos_status,
+                nos_pct=int(round(self.nos_pct)),
             )
             self.tft_rev += 1
 
@@ -1238,6 +1244,15 @@ class EmulatorSession:
             if req.weather_temp_c is not None:
                 self.weather_temp_c = max(-20, min(50, int(req.weather_temp_c)))
                 events.append(f"室外天气温度 -> {self.weather_temp_c}°C")
+            if req.nos_status is not None:
+                self.nos_status = max(0, min(3, int(req.nos_status)))
+                if self.nos_status == 3 and self.nos_pct <= 0:
+                    self.nos_pct = 100.0
+                n_txt = {0: "隐藏", 1: "DISABLED (禁用)", 2: "READY (就绪)", 3: "🔥 BOOSTING (氮气加速中)"}[self.nos_status]
+                events.append(f"氮气加速 (NOS) -> {n_txt}")
+            if req.nos_pct is not None:
+                self.nos_pct = float(max(0, min(100, int(req.nos_pct))))
+                events.append(f"氮气余量 -> {int(self.nos_pct)}%")
             if req.action == "nfc_power":
                 cfg = self._live_rtos_cfg()
                 self.power_on = not self.power_on
@@ -2068,6 +2083,8 @@ class EmulatorSession:
                     "weather_enabled": self.weather_enabled,
                     "weather_type": self.weather_type,
                     "weather_temp_c": self.weather_temp_c,
+                    "nos_status": self.nos_status,
+                    "nos_pct": int(round(self.nos_pct)),
                     "interlock_reason": self._safety_interlock_reason(),
                 },
                 "pin": {

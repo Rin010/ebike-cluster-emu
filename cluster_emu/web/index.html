@@ -938,6 +938,17 @@
             <span id="lblWeatherTemp" style="font-family:Consolas,monospace;min-width:44px;text-align:right;">23 °C</span>
           </div>
         </div>
+        <div class="sensor-item span2">
+          <div class="sensor-item-head"><span><b>氮气加速 (NOS / BOOSTING — 控制器联动模拟)</b></span><span id="lblNos" style="font-family:Consolas,monospace;">READY · 100%</span></div>
+          <div class="row" style="gap:6px;">
+            <button id="btnNos0" class="hb-btn" style="flex:0;padding:4px 8px;" onclick="setSensor({nos_status:0})">隐藏</button>
+            <button id="btnNos1" class="hb-btn" style="flex:0;padding:4px 8px;" onclick="setSensor({nos_status:1})">DISABLED</button>
+            <button id="btnNos2" class="hb-btn active" style="flex:0;padding:4px 8px;" onclick="setSensor({nos_status:2})">⚡ READY</button>
+            <button id="btnNos3" class="hb-btn" style="flex:0;padding:4px 9px;" onclick="setSensor({nos_status:3})">🔥 BOOSTING</button>
+            <input id="slNosPct" type="range" min="0" max="100" step="1" value="100" style="flex:1;" oninput="document.getElementById('lblNosPct').textContent=this.value+'%'" onchange="setSensor({nos_pct:Number(this.value)})" />
+            <span id="lblNosPct" style="font-family:Consolas,monospace;min-width:38px;text-align:right;">100%</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1527,6 +1538,20 @@ function renderSensorStates(s) {
     document.getElementById('lblWeather').textContent = wOn ? `${wNames[wType] || '晴'} · ${wTemp} °C` : '已隐藏';
   }
 
+  // NOS / Nitrogen Boost
+  const nosSt = Number(s.nos_status ?? 2);
+  const nosPct = Number(s.nos_pct ?? 100);
+  setCls('btnNos0', nosSt === 0 ? 'active' : '');
+  setCls('btnNos1', nosSt === 1 ? 'active-amber' : '');
+  setCls('btnNos2', nosSt === 2 ? 'active' : '');
+  setCls('btnNos3', nosSt === 3 ? 'active-red' : '');
+  if (document.getElementById('slNosPct')) document.getElementById('slNosPct').value = String(nosPct);
+  if (document.getElementById('lblNosPct')) document.getElementById('lblNosPct').textContent = `${nosPct}%`;
+  const nosNames = { 0: '已隐藏', 1: 'DISABLED', 2: 'READY', 3: '🔥 BOOSTING' };
+  if (document.getElementById('lblNos')) {
+    document.getElementById('lblNos').textContent = `${nosNames[nosSt] || 'READY'} · ${nosPct}%`;
+  }
+
   const banner = document.getElementById('interlockBanner');
   if (s.interlock_reason) {
     banner.textContent = `🛡 硬件安全联锁生效：${s.interlock_reason}`;
@@ -1872,8 +1897,9 @@ setInterval(async () => {
       return;
     }
   } else {
-    // Manual p.11 & p.24: R档倒车限速 3km/h, A档助力推行限速 5km/h, 1/2/3档逐步提速
-    const modeMax = revMode ? 3.0 : (push ? 5.0 : (mode === 1 ? 15.0 : (mode === 2 ? 25.0 : 45.0)));
+    // Manual p.11 & p.24: R档倒车限速 3km/h, A档助力推行限速 5km/h, 1/2/3档逐步提速 (NOS 加速时 +15% 极速)
+    const nosBoost = (sensorState.nos_status === 3 && (sensorState.nos_pct ?? 0) > 0) ? 1.15 : 1.0;
+    const modeMax = revMode ? 3.0 : (push ? 5.0 : ((mode === 1 ? 15.0 : (mode === 2 ? 25.0 : 45.0)) * nosBoost));
     const targetSpd = throttlePos * modeMax;
     if (targetSpd > throttleSimSpeed) {
       throttleSimSpeed = Math.min(targetSpd, throttleSimSpeed + (2.0 + throttlePos * 3.8));

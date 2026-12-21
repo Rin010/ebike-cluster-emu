@@ -207,6 +207,8 @@ class TftEmulator:
         self._weather_enabled = True
         self._weather_type = 1          # 0=隐藏, 1=晴, 2=多云, 3=阴, 4=雨, 5=雷阵雨, 6=雪
         self._weather_temp_c = 23
+        self._nos_status = 2            # 0=隐藏, 1=DISABLED, 2=READY, 3=BOOSTING
+        self._nos_pct = 100             # 0..100% nitrogen remaining
         # Real ARM BES2600 PIN-lock parameters (0x01A85802 / 0x01A05702 / 0x01885402)
         self._pin_mode = 1               # 1=boot PIN, 6=seat bucket PIN
         self._pin_cursor = 0             # 0..3
@@ -384,7 +386,8 @@ class TftEmulator:
             0x01404B02: self._power_w & 0xFFFF,          # Live motor power (signed W)
             0x01B05902: self._range_tenth_km,            # Remaining range (0.1 km)
             0x01B85A02: self._range_tenth_km,
-            0x00882201: 1,                               # Vehicle ready / active
+            0x00882201: self._nos_status,                   # nitrogen_status (0=off, 1=disabled, 2=ready, 3=boosting)
+            0x00EC3B01: self._nos_pct,                      # nitrogen_remaining_percentage (0..100%)
             0x00380E01: 1 if self._abs_enabled else 0,   # ABS status
             0x00601801: 1 if self._tcs_enabled else 0,   # TCS status
             0x00A82A01: 1 if self._hhc_enabled else 0,   # HHC / Hill-hold status
@@ -599,8 +602,14 @@ class TftEmulator:
         weather_enabled: Optional[bool] = None,
         weather_type: Optional[int] = None,
         weather_temp_c: Optional[int] = None,
+        nos_status: Optional[int] = None,
+        nos_pct: Optional[int] = None,
     ) -> TftState:
         """Update vehicle telemetry, run real ARM UI + v17 hooks, and render via real LVGL 8.x."""
+        if nos_status is not None:
+            self._nos_status = max(0, min(3, int(nos_status)))
+        if nos_pct is not None:
+            self._nos_pct = max(0, min(100, int(nos_pct)))
         if tpms_enabled is not None:
             self._tpms_enabled = bool(tpms_enabled)
         if tpms_front_bar is not None:
