@@ -1509,7 +1509,13 @@ function connectIoWs() {
   const proto = (location.protocol === 'https:') ? 'wss:' : 'ws:';
   try {
     ioWs = new WebSocket(`${proto}//${location.host}/ws/io`);
-    ioWs.onclose = () => { ioWs = null; setTimeout(connectIoWs, 1200); };
+    ioWs.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg && msg.type === 'frame') applyLiveFrame(msg);
+      } catch (e) {}
+    };
+    ioWs.onclose = () => { ioWs = null; setTimeout(connectIoWs, 1000); };
     ioWs.onerror = () => { try { ioWs.close(); } catch (e) {} };
   } catch (e) {
     ioWs = null;
@@ -2042,6 +2048,7 @@ let tftImgQueuedPage = null;
 function requestTftFrame(page) {
   const img = document.getElementById('tftImg');
   if (!img) return;
+  if (ioWs && ioWs.readyState === WebSocket.OPEN) return;
   if (tftImgInFlight) {
     tftImgQueuedPage = page;
     return;
@@ -2061,66 +2068,82 @@ function requestTftFrame(page) {
   img.src = `/api/tft/frame.png?page=${encodeURIComponent(page)}&t=${Date.now()}`;
 }
 
+function applyLiveFrame(r) {
+  if (bootAnimPlaying || !r) return;
+  rgbFrameCounter++;
+  updateRtosButton(r.rtos_live, r.fsm_state);
+  const tag = r.rtos_live
+    ? (r.has_lighting_v14 ? 'WS 30FPS v14' : 'WS 30FPS RTOS')
+    : (r.has_lighting_v14 ? (r.gear_parking ? 'v14 P档实时' : 'v14 行驶实时') : (r.gear_parking ? '原厂 P档' : '原厂 READY'));
+  applyRgbBars(r.rgb_leds, `${tag} #${rgbFrameCounter}`);
+  if (r.pwm) applyHwPwm(r.pwm);
+
+  if (typeof r.power_on === 'boolean') {
+    btnState.power_on = r.power_on;
+    const bez = document.getElementById('clusterBezel');
+    if (bez) bez.classList.toggle('power-off', !r.power_on);
+    const pwrBtn = document.getElementById('btnPowerKey');
+    if (pwrBtn) pwrBtn.classList.toggle('off', !r.power_on);
+  }
+  if (r.seglcd && r.seglcd.ram_hex && r.seglcd.ram_hex !== lastSegRamHex) {
+    lastSegRamHex = r.seglcd.ram_hex;
+    renderRealSegLcd(r.seglcd, !!r.clamped, !!r.gear_parking, !!r.push_mode);
+    const modeSel = document.getElementById('rideModeSel');
+    if (modeSel && r.ride_mode) modeSel.value = String(r.ride_mode);
+    const chkPark = document.getElementById('chkPark');
+    if (chkPark && typeof r.gear_parking === 'boolean') chkPark.checked = r.gear_parking;
+  }
+  if (r.tft_png_b64) {
+    lastTftRev = r.tft_rev;
+    if (r.tft_page) {
+      currentTftPage = r.tft_page;
+      for (const [pg, id] of Object.entries(TFT_TAB_IDS)) {
+        const el = document.getElementById(id);
+        if (el) el.className = (pg === currentTftPage) ? 'tab-active' : '';
+      }
+    }
+    const img = document.getElementById('tftImg');
+    if (img) img.src = 'data:image/png;base64,' + r.tft_png_b64;
+  } else if (typeof r.tft_rev === 'number' && r.tft_rev !== lastTftRev) {
+    lastTftRev = r.tft_rev;
+    if (r.tft_page) {
+      currentTftPage = r.tft_page;
+      for (const [pg, id] of Object.entries(TFT_TAB_IDS)) {
+        const el = document.getElementById(id);
+        if (el) el.className = (pg === currentTftPage) ? 'tab-active' : '';
+      }
+      requestTftFrame(currentTftPage);
+    }
+  }
+  if (r.key_event) {
+    document.getElementById('keyEventLatest').textContent = `[${r.key_event.button}] ${r.key_event.detail}`;
+    document.getElementById('keyEventTime').textContent = r.key_event.time;
+  }
+  if (r.rtos_live) {
+    if (r.insns !== undefined) {
+      document.getElementById('cpuStats').textContent =
+        `LIVE FreeRTOS (WS 30FPS) | insns=${r.insns.toLocaleString()} | sim=${r.tick_ms}ms | SysTick=${r.systick} | PendSV=${r.pendsv}`;
+    }
+    if (r.rtt_tail) {
+      const logEl = document.getElementById('rttLog');
+      if (logEl) {
+        const uartBlock = (r.uart_tx_recent && r.uart_tx_recent.length)
+          ? `\n--- DIS→TFT 01->23 实时串口帧 ---\n${r.uart_tx_recent.join('\n')}` : '';
+        const nearBottom = (logEl.scrollTop + logEl.clientHeight + 24) >= logEl.scrollHeight;
+        logEl.textContent = r.rtt_tail + uartBlock;
+        if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+  }
+}
+
 async function pollRgbLoop() {
-  if (rgbBusy || bootAnimPlaying) return;
+  // When WebSocket /ws/io is active, ZERO HTTP /api/rgb polling!
+  if (rgbBusy || bootAnimPlaying || (ioWs && ioWs.readyState === WebSocket.OPEN)) return;
   rgbBusy = true;
   try {
     const r = await api('/api/rgb');
-    rgbFrameCounter++;
-    updateRtosButton(r.rtos_live, r.fsm_state);
-    const tag = r.rtos_live
-      ? (r.has_lighting_v14 ? 'FreeRTOS v14 实时' : 'FreeRTOS 原厂实时')
-      : (r.has_lighting_v14 ? (r.gear_parking ? 'v14 P档实时' : 'v14 行驶实时') : (r.gear_parking ? '原厂 P档' : '原厂 READY'));
-    applyRgbBars(r.rgb_leds, `${tag} #${rgbFrameCounter}`);
-    if (r.pwm) applyHwPwm(r.pwm);
-
-    if (typeof r.power_on === 'boolean') {
-      btnState.power_on = r.power_on;
-      const bez = document.getElementById('clusterBezel');
-      if (bez) bez.classList.toggle('power-off', !r.power_on);
-      const pwrBtn = document.getElementById('btnPowerKey');
-      if (pwrBtn) pwrBtn.classList.toggle('off', !r.power_on);
-    }
-    if (r.seglcd && r.seglcd.ram_hex && r.seglcd.ram_hex !== lastSegRamHex) {
-      lastSegRamHex = r.seglcd.ram_hex;
-      renderRealSegLcd(r.seglcd, !!r.clamped, !!r.gear_parking, !!r.push_mode);
-      const modeSel = document.getElementById('rideModeSel');
-      if (modeSel && r.ride_mode) modeSel.value = String(r.ride_mode);
-      const chkPark = document.getElementById('chkPark');
-      if (chkPark && typeof r.gear_parking === 'boolean') chkPark.checked = r.gear_parking;
-    }
-    if (typeof r.tft_rev === 'number' && r.tft_rev !== lastTftRev) {
-      lastTftRev = r.tft_rev;
-      if (r.tft_page) {
-        currentTftPage = r.tft_page;
-        for (const [pg, id] of Object.entries(TFT_TAB_IDS)) {
-          const el = document.getElementById(id);
-          if (el) el.className = (pg === currentTftPage) ? 'tab-active' : '';
-        }
-        requestTftFrame(currentTftPage);
-      }
-    }
-    if (r.key_event) {
-      document.getElementById('keyEventLatest').textContent = `[${r.key_event.button}] ${r.key_event.detail}`;
-      document.getElementById('keyEventTime').textContent = r.key_event.time;
-    }
-
-    if (r.rtos_live) {
-      if (r.insns !== undefined) {
-        document.getElementById('cpuStats').textContent =
-          `LIVE FreeRTOS | insns=${r.insns.toLocaleString()} | sim=${r.tick_ms}ms | SysTick=${r.systick} | PendSV=${r.pendsv}`;
-      }
-      if (r.rtt_tail && (rgbFrameCounter % 4 === 0)) {
-        const logEl = document.getElementById('rttLog');
-        if (logEl) {
-          const uartBlock = (r.uart_tx_recent && r.uart_tx_recent.length)
-            ? `\n--- DIS→TFT 01->23 实时串口帧 ---\n${r.uart_tx_recent.join('\n')}` : '';
-          const nearBottom = (logEl.scrollTop + logEl.clientHeight + 24) >= logEl.scrollHeight;
-          logEl.textContent = r.rtt_tail + uartBlock;
-          if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
-        }
-      }
-    }
+    applyLiveFrame(r);
   } catch (e) {
     // ignore transient poll error while server restarts
   } finally {
@@ -2133,7 +2156,7 @@ async function pollRgbLoop() {
   await refreshFirmwares();
   const st = await api('/api/state');
   renderState(st);
-  setInterval(pollRgbLoop, 65);
+  setInterval(pollRgbLoop, 150);
   if (!(st.dis && st.dis.rtos_live)) {
     playBootAnimation();
   }

@@ -1,6 +1,8 @@
 """FastAPI server exposing real-ARM DIS & TFT emulation over REST API + Web UI."""
 from __future__ import annotations
 
+import asyncio
+import base64
 import struct
 import threading
 import time
@@ -479,7 +481,7 @@ class EmulatorSession:
                     if not self.rtos_live or self.dis_emu is None:
                         break
                     self._sync_rtos_sensors()
-                    self.dis_emu.step_ms(20)
+                    self.dis_emu.step_ms(10)
                     # Check power-key & cruise/reverse-key long-press duration (>= 600ms simulated)
                     if self._power_hold_start_ms is not None and not self._power_long_fired:
                         if (self.dis_emu.sim_time_ms - self._power_hold_start_ms) >= 600:
@@ -500,7 +502,7 @@ class EmulatorSession:
                 self.rtos_live = False
                 break
             elapsed = time.monotonic() - t_slice
-            time.sleep(max(0.002, 0.020 - elapsed))
+            time.sleep(max(0.001, 0.010 - elapsed))
 
     def _drain_rtos_events(self) -> None:
         """Bridge real ACM32F403 UART TX packets (01->23) & debounced mid_key events to BES2600 TFT."""
@@ -2194,23 +2196,71 @@ def create_app(assets_dir: Optional[Path] = None, live_rtos: bool = False) -> Fa
 
     @app.websocket("/ws/io")
     async def ws_io(websocket: WebSocket):
-        """Low-latency raw hardware I/O WebSocket: forwards raw key down/up edges straight into firmware GPIO."""
+        """Full-duplex 30 FPS hardware I/O WebSocket:
+        - RX: zero-debounce raw key down/up & telemetry straight into firmware
+        - TX: ~30 FPS RGB/PWM/SegLCD/status push + on-change base64 TFT PNG (eliminates /api/rgb & /api/tft/frame.png polling!)
+        """
         await websocket.accept()
+        stop_evt = asyncio.Event()
+
+        async def rx_loop() -> None:
+            try:
+                while not stop_evt.is_set():
+                    msg = await websocket.receive_json()
+                    mtype = msg.get("type")
+                    if mtype == "gpio_key":
+                        key = str(msg.get("key", ""))
+                        pressed = bool(msg.get("pressed", False))
+                        session.handle_gpio_key(key, pressed)
+                    elif mtype == "telemetry":
+                        req = TelemetryReq(**{k: v for k, v in msg.items() if k != "type"})
+                        session.set_telemetry(req)
+            except (WebSocketDisconnect, Exception):
+                stop_evt.set()
+
+        async def tx_loop() -> None:
+            last_tft_rev = -1
+            last_seg_hex = None
+            frame_idx = 0
+            try:
+                while not stop_evt.is_set():
+                    frame = session.sample_rgb()
+                    frame_idx += 1
+                    # Keep 30 FPS packets compact: send full seglcd only on change, rtt_tail at ~3 Hz
+                    seg = frame.get("seglcd")
+                    if isinstance(seg, dict):
+                        sh = seg.get("ram_hex")
+                        if sh and sh == last_seg_hex:
+                            frame.pop("seglcd", None)
+                        else:
+                            last_seg_hex = sh
+                    if frame_idx % 10 != 1:
+                        frame.pop("rtt_tail", None)
+                        frame.pop("uart_tx_recent", None)
+
+                    cur_rev = frame.get("tft_rev")
+                    if isinstance(cur_rev, int) and cur_rev != last_tft_rev and session.tft_emu is not None:
+                        try:
+                            png = session.render_tft_png(page=frame.get("tft_page"))
+                            frame["tft_png_b64"] = base64.b64encode(png).decode("ascii")
+                            last_tft_rev = cur_rev
+                        except Exception:
+                            pass
+
+                    frame["type"] = "frame"
+                    await websocket.send_json(frame)
+                    await asyncio.sleep(0.033)
+            except (WebSocketDisconnect, Exception):
+                stop_evt.set()
+
+        rx_task = asyncio.create_task(rx_loop())
+        tx_task = asyncio.create_task(tx_loop())
         try:
-            while True:
-                msg = await websocket.receive_json()
-                mtype = msg.get("type")
-                if mtype == "gpio_key":
-                    key = str(msg.get("key", ""))
-                    pressed = bool(msg.get("pressed", False))
-                    session.handle_gpio_key(key, pressed)
-                elif mtype == "telemetry":
-                    req = TelemetryReq(**{k: v for k, v in msg.items() if k != "type"})
-                    session.set_telemetry(req)
-        except WebSocketDisconnect:
-            return
-        except Exception:
-            return
+            await asyncio.wait({rx_task, tx_task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop_evt.set()
+            rx_task.cancel()
+            tx_task.cancel()
 
     return app
 
