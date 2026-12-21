@@ -949,6 +949,57 @@
             <span id="lblNosPct" style="font-family:Consolas,monospace;min-width:38px;text-align:right;">100%</span>
           </div>
         </div>
+        <details class="sensor-item span2" style="cursor:pointer;">
+          <summary style="font-size:11.5px;font-weight:700;color:#93c5fd;user-select:none;">⚙ 扩展总线与外设模拟 (MCU 辅助 / 多电池 / 导航 / NFC / 龙头锁 / 单位)</summary>
+          <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
+            <div class="hb-row">
+              <button id="btnExtRamp" class="hb-btn" onclick="toggleExt('ramp_assist')">⛰ 坡道驻车(H)</button>
+              <button id="btnExtHdc" class="hb-btn" onclick="toggleExt('hdc_status')">⬇ 陡坡缓降</button>
+              <button id="btnExtPwrLim" class="hb-btn" onclick="toggleExt('power_limit')">🐢 动力受限</button>
+              <button id="btnExtEabs" class="hb-btn active-green" onclick="toggleExt('energy_recover')">♻ 动能回收</button>
+              <button id="btnExtRepair" class="hb-btn" onclick="toggleExt('repair_mode')">🔧 维修模式</button>
+            </div>
+            <div class="hb-row">
+              <button id="btnExtBat3" class="hb-btn" onclick="toggleExt('bat3_in_use')">🔋 多电池组</button>
+              <button id="btnExtLead" class="hb-btn" onclick="toggleExt('lead_acid')">⚡ 铅酸模式</button>
+              <button id="btnExtAbChg" class="hb-btn" onclick="toggleExt('abnormal_charger')">⚠ 异常充电器</button>
+              <button id="btnExtWwarn" class="hb-btn" onclick="toggleExt('weather_warn')">🌪 恶劣天气预警</button>
+              <button id="btnExtUnit" class="hb-btn" onclick="toggleExt('unit_eu')">📏 英制(mph)</button>
+            </div>
+            <div class="hb-row">
+              <button id="btnExtHeadDis" class="hb-btn" onclick="toggleExt('head_lock_disabled')">🔓 龙头锁禁用</button>
+              <button id="btnExtNfcLearn" class="hb-btn" onclick="toggleExt('nfc_learn_status')">💳 NFC 配卡学习</button>
+              <button id="btnExtBtUnlock" class="hb-btn active-green" onclick="toggleExt('bt_unlock')">📶 感应解锁</button>
+              <button id="btnExtEgg" class="hb-btn" onclick="toggleExt('festival_egg')">🎉 节日彩蛋</button>
+              <button id="btnExtTip" class="hb-btn" onclick="toggleExt('handle_tip')">✋ 把手提示</button>
+            </div>
+            <div class="row" style="gap:6px;font-size:11px;color:#94a3b8;">
+              <span>副电2</span>
+              <input id="slBat2" type="range" min="0" max="100" step="1" value="0" style="flex:1;" onchange="setExt({bat2_soc:Number(this.value)})" />
+              <span>副电3</span>
+              <input id="slBat3" type="range" min="0" max="100" step="1" value="0" style="flex:1;" onchange="setExt({bat3_soc:Number(this.value)})" />
+              <span>升级进度</span>
+              <input id="slOtaProg" type="range" min="0" max="100" step="5" value="0" style="flex:1;" onchange="setExt({upgrade_status:Number(this.value)>0?1:0,upgrade_progress:Number(this.value)})" />
+            </div>
+            <div class="row" style="gap:6px;font-size:11px;color:#94a3b8;">
+              <span>导航转向</span>
+              <select id="selNaviIcon" onchange="setExt({navi_status:1,navi_icon:Number(this.value)})" style="padding:2px 5px;">
+                <option value="1">直行</option>
+                <option value="2" selected>左转</option>
+                <option value="3">右转</option>
+                <option value="4">左前方</option>
+                <option value="5">右前方</option>
+                <option value="8">掉头</option>
+              </select>
+              <span>下路口(m)</span>
+              <input id="inpNaviStep" type="text" value="200" style="width:46px;" onchange="setExt({navi_step_m:Number(this.value)||0})" />
+              <span>剩余(m)</span>
+              <input id="inpNaviRem" type="text" value="3800" style="width:52px;" onchange="setExt({navi_rem_m:Number(this.value)||0})" />
+              <span>红绿灯</span>
+              <input id="inpNaviLights" type="text" value="2" style="width:34px;" onchange="setExt({navi_lights:Number(this.value)||0})" />
+            </div>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -1552,6 +1603,31 @@ function renderSensorStates(s) {
     document.getElementById('lblNos').textContent = `${nosNames[nosSt] || 'READY'} · ${nosPct}%`;
   }
 
+  // Extended bus & peripheral controls
+  const ext = s.ext_params || {};
+  setCls('btnExtRamp', ext.ramp_assist ? 'active-amber' : '');
+  setCls('btnExtHdc', ext.hdc_status ? 'active' : '');
+  setCls('btnExtPwrLim', ext.power_limit ? 'active-amber' : '');
+  setCls('btnExtEabs', ext.energy_recover ? 'active-green' : '');
+  setCls('btnExtRepair', ext.repair_mode ? 'active-red' : '');
+  setCls('btnExtBat3', ext.bat3_in_use ? 'active-green' : '');
+  setCls('btnExtLead', ext.lead_acid ? 'active-amber' : '');
+  setCls('btnExtAbChg', ext.abnormal_charger ? 'active-red' : '');
+  setCls('btnExtWwarn', ext.weather_warn ? 'active-red' : '');
+  setCls('btnExtUnit', ext.unit_eu ? 'active' : '');
+  setCls('btnExtHeadDis', ext.head_lock_disabled ? 'active-amber' : '');
+  setCls('btnExtNfcLearn', ext.nfc_learn_status ? 'active' : '');
+  setCls('btnExtBtUnlock', ext.bt_unlock ? 'active-green' : '');
+  setCls('btnExtEgg', ext.festival_egg ? 'active' : '');
+  setCls('btnExtTip', ext.handle_tip ? 'active-amber' : '');
+  if (document.getElementById('slBat2')) document.getElementById('slBat2').value = String(ext.bat2_soc ?? 0);
+  if (document.getElementById('slBat3')) document.getElementById('slBat3').value = String(ext.bat3_soc ?? 0);
+  if (document.getElementById('slOtaProg')) document.getElementById('slOtaProg').value = String(ext.upgrade_progress ?? 0);
+  if (document.getElementById('selNaviIcon')) document.getElementById('selNaviIcon').value = String(ext.navi_icon ?? 2);
+  if (document.getElementById('inpNaviStep')) document.getElementById('inpNaviStep').value = String(ext.navi_step_m ?? 200);
+  if (document.getElementById('inpNaviRem')) document.getElementById('inpNaviRem').value = String(ext.navi_rem_m ?? 3800);
+  if (document.getElementById('inpNaviLights')) document.getElementById('inpNaviLights').value = String(ext.navi_lights ?? 2);
+
   const banner = document.getElementById('interlockBanner');
   if (s.interlock_reason) {
     banner.textContent = `🛡 硬件安全联锁生效：${s.interlock_reason}`;
@@ -1571,6 +1647,17 @@ async function setSensor(patch) {
   } catch (e) {
     console.warn('Sensor update error:', e);
   }
+}
+
+function setExt(obj) {
+  return setSensor({ ext_params: obj });
+}
+
+function toggleExt(key) {
+  const cur = (sensorState.ext_params && sensorState.ext_params[key]) ? 1 : 0;
+  const patch = { [key]: cur ? 0 : 1 };
+  if (key === 'nfc_learn_status') patch.nfc_learn_cd = cur ? 0 : 30;
+  return setExt(patch);
 }
 
 async function nfcPowerTap() {

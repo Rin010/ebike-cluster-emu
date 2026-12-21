@@ -175,6 +175,7 @@ class SensorReq(BaseModel):
     weather_temp_c: Optional[int] = None    # -20..50
     nos_status: Optional[int] = None        # 0=off, 1=disabled, 2=ready, 3=boosting
     nos_pct: Optional[int] = None           # 0..100
+    ext_params: Optional[Dict[str, int]] = None  # Extended ECU/BMS/T-Box/Navi/Peripheral params
     action: Optional[str] = None            # "nfc_power" | "nfc_seat" | "incoming_call" | "hangup_call"
 
 
@@ -278,6 +279,21 @@ class EmulatorSession:
         self.weather_temp_c: int = 23           # Outdoor weather temperature (C)
         self.nos_status: int = 2                # 0=隐藏, 1=DISABLED, 2=READY, 3=BOOSTING
         self.nos_pct: float = 100.0             # 0..100% nitrogen remaining
+        self.ext_params: Dict[str, int] = {
+            "ramp_assist": 0, "hdc_status": 0, "repair_mode": 0,
+            "energy_recover": 1, "power_limit": 0, "max_pos_power": 1500, "max_neg_power": 500,
+            "bat2_soc": 0, "bat3_soc": 0, "bat3_in_use": 0, "lead_acid": 0,
+            "abnormal_charger": 0,
+            "bt_unlock": 1, "navi_status": 1, "navi_icon": 2,
+            "navi_step_m": 200, "navi_rem_m": 3800, "navi_rem_s": 540, "navi_total_m": 5000,
+            "navi_lights": 2, "calling_sec": 0,
+            "remote_on_cd": 0, "shutdown_cd": 0, "seat_open_sec": 0,
+            "weather_warn": 0, "festival_egg": 0,
+            "nfc_learn_status": 0, "nfc_learn_cd": 0,
+            "head_lock_disabled": 0,
+            "boot_anim_mode": 0, "wallpaper_status": 0, "upgrade_status": 0, "upgrade_progress": 0,
+            "unit_eu": 0, "handle_tip": 0, "pin_forbid_sec": 0, "hw_volt": 48,
+        }
         self.incoming_call: bool = False        # BES2600 HFP incoming call state
         self.last_hw_pwm: Dict[str, int] = {}
 
@@ -1067,6 +1083,20 @@ class EmulatorSession:
                 weather_temp_c=self.weather_temp_c,
                 nos_status=self.nos_status,
                 nos_pct=int(round(self.nos_pct)),
+                ext_params={
+                    **self.ext_params,
+                    "back_up_mode": 1 if self.reverse_mode else 0,
+                    "push_forward_mode": 1 if self.push_mode else 0,
+                    "brake_on": 1 if self.brake_active else 0,
+                    "driver_parking": 1 if self.gear_parking else 0,
+                    "current_speed": int(round(self.raw_speed_kmh * 10)),
+                    "charging_status": 1 if self.charger_state in ("charging", "trickle") else 0,
+                    "charge_full": 1 if self.charger_state == "full" else 0,
+                    "high_temp_warn": 1 if self.battery_temp_c > 40 else 0,
+                    "low_temp_warn": 1 if self.battery_temp_c < 5 else 0,
+                    "bt_music": 1 if self.media_playing else 0,
+                    "incoming_call": 1 if self.incoming_call else 0,
+                },
             )
             self.tft_rev += 1
 
@@ -1253,6 +1283,14 @@ class EmulatorSession:
             if req.nos_pct is not None:
                 self.nos_pct = float(max(0, min(100, int(req.nos_pct))))
                 events.append(f"氮气余量 -> {int(self.nos_pct)}%")
+            if req.ext_params:
+                changed = []
+                for k, v in req.ext_params.items():
+                    if k in self.ext_params:
+                        self.ext_params[k] = int(v)
+                        changed.append(f"{k}={int(v)}")
+                if changed:
+                    events.append("扩展总线参数 -> " + ", ".join(changed))
             if req.action == "nfc_power":
                 cfg = self._live_rtos_cfg()
                 self.power_on = not self.power_on
@@ -2085,6 +2123,7 @@ class EmulatorSession:
                     "weather_temp_c": self.weather_temp_c,
                     "nos_status": self.nos_status,
                     "nos_pct": int(round(self.nos_pct)),
+                    "ext_params": dict(self.ext_params),
                     "interlock_reason": self._safety_interlock_reason(),
                 },
                 "pin": {

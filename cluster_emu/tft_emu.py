@@ -209,6 +209,24 @@ class TftEmulator:
         self._weather_temp_c = 23
         self._nos_status = 2            # 0=隐藏, 1=DISABLED, 2=READY, 3=BOOSTING
         self._nos_pct = 100             # 0..100% nitrogen remaining
+        # Extended virtual ECU / BMS / T-Box / Navi / Peripheral parameters
+        self._ext: Dict[str, int] = {
+            "ramp_assist": 0, "hdc_status": 0, "back_up_mode": 0, "push_forward_mode": 0,
+            "brake_on": 0, "driver_parking": 0, "current_speed": 230, "repair_mode": 0,
+            "energy_recover": 1, "power_limit": 0, "max_pos_power": 1500, "max_neg_power": 500,
+            "bat2_soc": 0, "bat3_soc": 0, "bat3_in_use": 0, "lead_acid": 0,
+            "charging_status": 0, "charge_full": 0, "abnormal_charger": 0,
+            "high_temp_warn": 0, "low_temp_warn": 0,
+            "bt_unlock": 1, "bt_music": 0, "navi_status": 1, "navi_icon": 2,
+            "navi_step_m": 200, "navi_rem_m": 3800, "navi_rem_s": 540, "navi_total_m": 5000,
+            "navi_lights": 2, "incoming_call": 0, "calling_sec": 0,
+            "remote_on_cd": 0, "shutdown_cd": 0, "seat_open_sec": 0,
+            "weather_warn": 0, "festival_egg": 0,
+            "nfc_learn_status": 0, "nfc_learn_cd": 0,
+            "head_lock_disabled": 0,
+            "boot_anim_mode": 0, "wallpaper_status": 0, "upgrade_status": 0, "upgrade_progress": 0,
+            "unit_eu": 0, "handle_tip": 0, "pin_forbid_sec": 0, "hw_volt": 48,
+        }
         # Real ARM BES2600 PIN-lock parameters (0x01A85802 / 0x01A05702 / 0x01885402)
         self._pin_mode = 1               # 1=boot PIN, 6=seat bucket PIN
         self._pin_cursor = 0             # 0..3
@@ -388,10 +406,64 @@ class TftEmulator:
             0x01B85A02: self._range_tenth_km,
             0x00882201: self._nos_status,                   # nitrogen_status (0=off, 1=disabled, 2=ready, 3=boosting)
             0x00EC3B01: self._nos_pct,                      # nitrogen_remaining_percentage (0..100%)
+            0x00581601: 1 if self._nos_status == 3 else 0,  # nitrogen_boosting
             0x00380E01: 1 if self._abs_enabled else 0,   # ABS status
             0x00601801: 1 if self._tcs_enabled else 0,   # TCS status
-            0x00A82A01: 1 if self._hhc_enabled else 0,   # HHC / Hill-hold status
+            0x00A82A01: 1 if self._ext["head_lock_disabled"] else 0,  # Headlock disabled / HHC indicator
             0x004C1301: 1 if self._ble_connected else 0, # Bluetooth connected status
+            0x00A02801: 1 if self._ble_connected else 0, # bt_ble_connect_status
+            0x00A42901: 1 if self._ble_connected else 0, # bt_connect_status
+            0x00BC2F01: self._ext["bt_unlock"],          # bt_unlock_status
+            0x00AC2B01: self._ext["bt_music"],           # bt_music_status
+            # MCU driving assist & power limit (一.1 & 一.2)
+            0x00300C01: self._ext["ramp_assist"],        # drive_ramp_assist (H)
+            0x00D83601: self._ext["hdc_status"],         # hdc_status
+            0x000C0301: self._ext["back_up_mode"],       # back_up_mode (R)
+            0x00641901: self._ext["push_forward_mode"],  # push_forward_mode (A)
+            0x00200801: self._ext["brake_on"],           # brake_on
+            0x00340D01: self._ext["driver_parking"],     # driver_parking (P)
+            0x01484C02: self._ext["current_speed"],      # current_speed
+            0x00681A01: self._ext["repair_mode"],        # repair_mode
+            0x00401001: self._ext["energy_recover"],     # energy_recover_onoff
+            0x00802001: (self._ext["energy_recover"] & 1) | ((self._ext["power_limit"] & 1) << 1),
+            0x01985602: self._ext["max_pos_power"],      # max_positive_power
+            0x01905502: self._ext["max_neg_power"],      # max_negative_power
+            # Multi-battery & BMS / charging warnings (二.1, 二.2, 二.3)
+            0x00942501: self._ext["bat2_soc"],           # battery2_electric_quantity
+            0x00982601: self._ext["bat3_soc"],           # battery3_electric_quantity
+            0x00180601: self._ext["bat3_in_use"],        # battery3_in_use
+            0x00DC3701: self._ext["lead_acid"],          # lead_acid
+            0x002C0B01: self._ext["charging_status"],    # charging_status
+            0x00280A01: self._ext["charge_full"],        # charge_full
+            0x00040101: self._ext["abnormal_charger"],   # abnormal_charger_tip_show_trigger
+            0x00501401: self._ext["high_temp_warn"],     # high_temperature_warning
+            0x00541501: self._ext["low_temp_warn"],      # low_temperature_warning
+            # Navigation & Call & T-Box countdowns (三.1 & 三.2)
+            0x00B42D01: self._ext["navi_status"],        # bt_navi_status
+            0x01204702: self._ext["navi_icon"],          # bt_navi_icon_type
+            0x01C05B04: self._ext["navi_step_m"],        # bt_navi_cur_step_diatance
+            0x01F05E04: self._ext["navi_rem_m"],         # bt_navi_remaining_distance
+            0x02005F04: self._ext["navi_rem_s"],         # bt_navi_remaining_time
+            0x02106004: self._ext["navi_total_m"],       # bt_navi_total_distance
+            0x01304902: self._ext["navi_lights"],        # bt_navi_traffic_light_num
+            0x00C03001: self._ext["incoming_call"],      # bts_incoming_status
+            0x02506404: self._ext["calling_sec"],        # in_calling_time
+            0x00F83E01: self._ext["remote_on_cd"],       # remote_power_on_countdown
+            0x01004001: self._ext["shutdown_cd"],        # shutdown_time
+            0x00FC3F01: self._ext["seat_open_sec"],      # seat_bucket_open_time
+            0x007C1F01: self._ext["weather_warn"],       # weather_warn
+            0x00441101: self._ext["festival_egg"],       # festival_egg
+            # NFC learning, media/upgrade & misc (四.2, 四.4, 四.5)
+            0x00842101: self._ext["nfc_learn_status"],   # learning_nfc_status
+            0x00E03801: self._ext["nfc_learn_cd"],       # learning_nfc_countdown
+            0x01184602: self._ext["boot_anim_mode"],     # boot_animation_mode
+            0x00781E01: self._ext["wallpaper_status"],   # wallpaper_status
+            0x01084201: self._ext["upgrade_status"],     # tft_upgrade_status
+            0x01044101: self._ext["upgrade_progress"],   # tft_upgrade_progress
+            0x00741D01: self._ext["unit_eu"],            # unit_eu (0=km/h, 1=mph)
+            0x00D43501: self._ext["handle_tip"],         # handle_tip
+            0x01805302: self._ext["pin_forbid_sec"],     # input_forbid_remaining_time
+            0x01785202: self._ext["hw_volt"],            # hardware_version_voltage
             0x003C0F01: self._soc_pct,                   # Battery SOC (%)
             0x00902401: self._soc_pct,                   # Charging screen SOC (%)
             0x009C2701: 100 if self._active_page == "charge_done" else self._soc_pct,
@@ -604,8 +676,13 @@ class TftEmulator:
         weather_temp_c: Optional[int] = None,
         nos_status: Optional[int] = None,
         nos_pct: Optional[int] = None,
+        ext_params: Optional[Dict[str, int]] = None,
     ) -> TftState:
         """Update vehicle telemetry, run real ARM UI + v17 hooks, and render via real LVGL 8.x."""
+        if ext_params:
+            for k, v in ext_params.items():
+                if k in self._ext and v is not None:
+                    self._ext[k] = int(v)
         if nos_status is not None:
             self._nos_status = max(0, min(3, int(nos_status)))
         if nos_pct is not None:

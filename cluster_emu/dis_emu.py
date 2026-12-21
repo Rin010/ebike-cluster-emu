@@ -248,6 +248,7 @@ class DisEmulator:
             "bms_base": 0x20008AE4,
             "odo_m_va": 0x20015B3A,
             "ecu_hb_va": 0x20015A32,  # 0x20015A20 + 0x12: ECU heartbeat flag (prevents 8m+2m=10m fault lamp!)
+            "imu_stubs": (0x0003DDD4, 0x0003DE0C, 0x0003DE30, 0x0003DE54),  # Virtual IMU boundary (init/drdy/raw/phys)
         },
         "Release-24D03VCU_VCU": {
             "idle_hook": 0x0004C050,
@@ -324,6 +325,7 @@ class DisEmulator:
         ch_r, ch_g, ch_b = cfg["rgb_ch"]
         gpio_va = cfg["gpio_write"]
         uart_va = cfg["uart_tx_frame"]
+        imu_stubs = set(cfg.get("imu_stubs", ()))
         self._idle_hook_va = idle_va
 
         def on_code(u: Uc, addr: int, sz: int, ud) -> None:
@@ -334,6 +336,9 @@ class DisEmulator:
             elif addr == adc_va:  # mid_adc_read(ch)
                 ch = u.reg_read(UC_ARM_REG_R0)
                 u.reg_write(UC_ARM_REG_R0, self.adc_channels.get(ch, 2000))
+                u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+            elif addr in imu_stubs:  # Virtual IMU boundary (init/drdy/raw/phys -> clean 0, zero RTT spam)
+                u.reg_write(UC_ARM_REG_R0, 0)
                 u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
             elif addr == wf_va:  # Learn exact car_type wheel_factor computed by firmware!
                 wf = u.reg_read(UC_ARM_REG_R2)
@@ -398,10 +403,12 @@ class DisEmulator:
                         if len(self.live_uart_tx) > 128:
                             self.live_uart_tx = self.live_uart_tx[-128:]
 
-        for hook_va in (
+        hook_vas = [
             idle_va, adc_va, wf_va, ecu_rx_va, ecu_on_va,
             nb_get_va, ble_va, pwm_va, gpio_va, uart_va,
-        ):
+            *imu_stubs,
+        ]
+        for hook_va in hook_vas:
             self.uc.hook_add(UC_HOOK_CODE, on_code, begin=hook_va, end=hook_va)
 
     def read_live_seglcd_ram(self) -> Optional[bytes]:
