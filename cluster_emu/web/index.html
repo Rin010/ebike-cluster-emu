@@ -1371,7 +1371,9 @@ function setTftPage(page) {
     if (el) el.className = (p === page) ? 'tab-active' : '';
   });
   if (lastState) renderButtonStates(btnState, lastState.telemetry || {});
-  document.getElementById('tftImg').src = `/api/tft/frame.png?page=${page}&t=${Date.now()}`;
+  if (!(ioWs && ioWs.readyState === WebSocket.OPEN)) {
+    document.getElementById('tftImg').src = `/api/tft/frame.png?page=${page}&t=${Date.now()}`;
+  }
 }
 
 // ===== 100% Real-ARM Hardware Indicator LED Renderer (ZERO JS blink timers!) =====
