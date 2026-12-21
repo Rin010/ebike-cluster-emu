@@ -247,6 +247,7 @@ class DisEmulator:
             "soc_va": 0x20000434,
             "bms_base": 0x20008AE4,
             "odo_m_va": 0x20015B3A,
+            "ecu_hb_va": 0x20015A32,  # 0x20015A20 + 0x12: ECU heartbeat flag (prevents 8m+2m=10m fault lamp!)
         },
         "Release-24D03VCU_VCU": {
             "idle_hook": 0x0004C050,
@@ -291,6 +292,10 @@ class DisEmulator:
         self.uc.mem_write(bms + 0x1D, b"\x01" if vb.get("high_temp") else b"\x00")
         self.uc.mem_write(bms + 0x1E, b"\x01" if vb.get("low_temp") else b"\x00")
         self.uc.mem_write(bms + 0x26, b"\x01" if vb.get("malfunction") else b"\x00")
+        # Feed ECU heartbeat-received flag so 0x037BD2 renews its 8min+2min=10min watchdog deadline
+        ecu_hb_va = cfg.get("ecu_hb_va")
+        if ecu_hb_va and vb.get("ecu_online", True):
+            self.uc.mem_write(ecu_hb_va, b"\x01")
         # nvdata param 0x29 (ODO in meters):
         # Write ONLY when odo_km changes so we never fight the firmware's own odometer / SPI nvdata saver!
         odo_m = max(0, int(round(float(vb.get("odo_km", 3688.0)) * 1000.0)))
