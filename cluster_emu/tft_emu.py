@@ -195,6 +195,18 @@ class TftEmulator:
         self._charge_remain_min = 95
         self._clock_h = 10
         self._clock_m = 21
+        # Real BES2600 TFT sensors: TPMS (胎压), GSM (4G信号), GPS, Weather (天气/室外温度)
+        self._tpms_enabled = False
+        self._tpms_front_bar = 1.8
+        self._tpms_rear_bar = 2.2
+        self._tpms_front_temp_c = 26
+        self._tpms_rear_temp_c = 28
+        self._tpms_alert = False
+        self._gsm_signal = 4            # 0=无信号, 1..4=格数
+        self._gps_signal = 2            # 0=无信号, 1=弱, 2=强
+        self._weather_enabled = True
+        self._weather_type = 1          # 0=隐藏, 1=晴, 2=多云, 3=阴, 4=雨, 5=雷阵雨, 6=雪
+        self._weather_temp_c = 23
         # Real ARM BES2600 PIN-lock parameters (0x01A85802 / 0x01A05702 / 0x01885402)
         self._pin_mode = 1               # 1=boot PIN, 6=seat bucket PIN
         self._pin_cursor = 0             # 0..3
@@ -384,15 +396,23 @@ class TftEmulator:
             0x01384A02: self._charge_remain_min,         # Remaining charging time (minutes)
             0x00100401: self._clock_h,                   # Clock Hour
             0x00140501: self._clock_m,                   # Clock Minute
-            0x005C1701: 1,                               # GPS locked indicator
-            0x00CC3301: 4,                               # 4G signal bars (full)
-            0x00D03401: 1,                               # Network connected
+            0x005C1701: 1 if self._gps_signal > 0 else 0,   # GPS locked indicator
+            0x00CC3301: self._gps_signal,                   # gps_signal_intensity (0=none, 1=weak, 2=strong)
+            0x00D03401: self._gsm_signal,                   # gsm_signal_intensity (0..4)
             0x006C1B01: temp_raw,
             0x00F03C01: temp_raw,
             0x00E43901: temp_raw,
-            0x010C4301: 4,                               # 4G signal bars (full)
-            0x01104401: 1,                               # Weather icon (partly sunny)
-            0x01144501: temp_raw,                        # Temperature (+50 offset -> 25 C!)
+            0x010C4301: self._gsm_signal,                   # 4G/GSM signal bars (0..4)
+            0x01104401: self._weather_type if self._weather_enabled else 0,
+            0x01144501: ((self._weather_temp_c + 50) & 0xFF) if self._weather_enabled else 0xFF,
+            # Real BES2600 Bluetooth TPMS (胎压传感器) parameters:
+            0x00C83201: 1 if self._tpms_enabled else 0,     # front_wheel_bt_tire_pressure_device_status
+            0x00F43D01: 1 if self._tpms_enabled else 0,     # rear_wheel_bt_tire_pressure_device_status
+            0x02206104: 1 if (self._tpms_enabled and self._tpms_alert) else 0,  # bt_tire_pressure_error_code
+            0x02406304: int(round(self._tpms_front_bar * 10)) & 0xFF,           # front_wheel_tire_pressure_value (0.1 bar)
+            0x02706604: int(round(self._tpms_rear_bar * 10)) & 0xFF,            # rear_wheel_tire_pressure_value (0.1 bar)
+            0x02306204: (self._tpms_front_temp_c + 50) & 0xFF,                  # front_wheel_temperature_value
+            0x02606504: (self._tpms_rear_temp_c + 50) & 0xFF,                   # rear_wheel_temperature_value
             # Real BES2600 PIN-lock screen parameters (0x0C03CF10 / 0x0C03CD20):
             0x01A85802: self._pin_mode,                  # 1=开机密码, 6=座桶密码
             0x01A05702: (
@@ -567,8 +587,35 @@ class TftEmulator:
         charging_trickle: Optional[bool] = None,
         clock_hm: Optional[Tuple[int, int]] = None,
         pin_state: Optional[Dict[str, object]] = None,
+        tpms_enabled: Optional[bool] = None,
+        tpms_front_bar: Optional[float] = None,
+        tpms_rear_bar: Optional[float] = None,
+        tpms_alert: Optional[bool] = None,
+        gsm_signal: Optional[int] = None,
+        gps_signal: Optional[int] = None,
+        weather_enabled: Optional[bool] = None,
+        weather_type: Optional[int] = None,
+        weather_temp_c: Optional[int] = None,
     ) -> TftState:
         """Update vehicle telemetry, run real ARM UI + v17 hooks, and render via real LVGL 8.x."""
+        if tpms_enabled is not None:
+            self._tpms_enabled = bool(tpms_enabled)
+        if tpms_front_bar is not None:
+            self._tpms_front_bar = max(0.0, min(5.0, float(tpms_front_bar)))
+        if tpms_rear_bar is not None:
+            self._tpms_rear_bar = max(0.0, min(5.0, float(tpms_rear_bar)))
+        if tpms_alert is not None:
+            self._tpms_alert = bool(tpms_alert)
+        if gsm_signal is not None:
+            self._gsm_signal = max(0, min(4, int(gsm_signal)))
+        if gps_signal is not None:
+            self._gps_signal = max(0, min(2, int(gps_signal)))
+        if weather_enabled is not None:
+            self._weather_enabled = bool(weather_enabled)
+        if weather_type is not None:
+            self._weather_type = max(0, min(6, int(weather_type)))
+        if weather_temp_c is not None:
+            self._weather_temp_c = max(-20, min(50, int(weather_temp_c)))
         if tcs_enabled is not None:
             self._tcs_enabled = bool(tcs_enabled)
         if abs_enabled is not None:

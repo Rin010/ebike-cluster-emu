@@ -164,6 +164,15 @@ class SensorReq(BaseModel):
     ble_connected: Optional[bool] = None
     tcs_enabled: Optional[bool] = None
     abs_enabled: Optional[bool] = None
+    tpms_enabled: Optional[bool] = None
+    tpms_front_bar: Optional[float] = None
+    tpms_rear_bar: Optional[float] = None
+    tpms_alert: Optional[bool] = None
+    gsm_signal: Optional[int] = None        # 0..4
+    gps_signal: Optional[int] = None        # 0..2
+    weather_enabled: Optional[bool] = None
+    weather_type: Optional[int] = None      # 0..6
+    weather_temp_c: Optional[int] = None    # -20..50
     action: Optional[str] = None            # "nfc_power" | "nfc_seat" | "incoming_call" | "hangup_call"
 
 
@@ -256,6 +265,15 @@ class EmulatorSession:
         self.reverse_mode: bool = False         # Manual p.11 & p.14: Hold Cruise key -> R (Reverse mode)
         self.fault_active: bool = False         # OBD / vehicle malfunction state
         self.ble_connected: bool = True         # ecu_inf_bool_ble Bluetooth link
+        self.tpms_enabled: bool = False         # Bluetooth TPMS sensor enable
+        self.tpms_front_bar: float = 1.8        # Front tire pressure (bar)
+        self.tpms_rear_bar: float = 2.2         # Rear tire pressure (bar)
+        self.tpms_alert: bool = False           # TPMS pressure alarm
+        self.gsm_signal: int = 4                # 4G/GSM signal bars (0..4)
+        self.gps_signal: int = 2                # GPS satellite signal (0=off, 1=weak, 2=strong)
+        self.weather_enabled: bool = True       # Weather widget visible
+        self.weather_type: int = 1              # 1=晴 2=多云 3=阴 4=雨 5=雷阵雨 6=雪
+        self.weather_temp_c: int = 23           # Outdoor weather temperature (C)
         self.incoming_call: bool = False        # BES2600 HFP incoming call state
         self.last_hw_pwm: Dict[str, int] = {}
 
@@ -1034,6 +1052,15 @@ class EmulatorSession:
                     "seconds": self.pin_seconds,
                     "digits": self.pin_digits,
                 },
+                tpms_enabled=self.tpms_enabled,
+                tpms_front_bar=self.tpms_front_bar,
+                tpms_rear_bar=self.tpms_rear_bar,
+                tpms_alert=self.tpms_alert,
+                gsm_signal=self.gsm_signal,
+                gps_signal=self.gps_signal,
+                weather_enabled=self.weather_enabled,
+                weather_type=self.weather_type,
+                weather_temp_c=self.weather_temp_c,
             )
             self.tft_rev += 1
 
@@ -1182,6 +1209,35 @@ class EmulatorSession:
             if req.abs_enabled is not None:
                 self.abs_enabled = bool(req.abs_enabled)
                 events.append(f"ABS 防抱死 -> {'ON' if self.abs_enabled else 'OFF'}")
+            if req.tpms_enabled is not None:
+                self.tpms_enabled = bool(req.tpms_enabled)
+                events.append(f"蓝牙胎压传感器 (TPMS) -> {'已连接' if self.tpms_enabled else '已关闭'}")
+            if req.tpms_front_bar is not None:
+                self.tpms_front_bar = round(max(0.5, min(4.0, float(req.tpms_front_bar))), 1)
+                events.append(f"前轮胎压 = {self.tpms_front_bar:.1f} bar")
+            if req.tpms_rear_bar is not None:
+                self.tpms_rear_bar = round(max(0.5, min(4.0, float(req.tpms_rear_bar))), 1)
+                events.append(f"后轮胎压 = {self.tpms_rear_bar:.1f} bar")
+            if req.tpms_alert is not None:
+                self.tpms_alert = bool(req.tpms_alert)
+                events.append(f"胎压异常报警 -> {'触发' if self.tpms_alert else '正常'}")
+            if req.gsm_signal is not None:
+                self.gsm_signal = max(0, min(4, int(req.gsm_signal)))
+                events.append(f"4G/GSM 信号 -> {self.gsm_signal} 格" if self.gsm_signal else "4G/GSM 信号 -> 无信号")
+            if req.gps_signal is not None:
+                self.gps_signal = max(0, min(2, int(req.gps_signal)))
+                g_txt = {0: "无信号", 1: "弱", 2: "强"}[self.gps_signal]
+                events.append(f"GPS 卫星信号 -> {g_txt}")
+            if req.weather_enabled is not None:
+                self.weather_enabled = bool(req.weather_enabled)
+                events.append(f"天气显示 -> {'开启' if self.weather_enabled else '隐藏'}")
+            if req.weather_type is not None:
+                self.weather_type = max(0, min(6, int(req.weather_type)))
+                w_txt = {0: "隐藏", 1: "晴", 2: "多云", 3: "阴", 4: "雨", 5: "雷阵雨", 6: "雪"}.get(self.weather_type, str(self.weather_type))
+                events.append(f"天气类型 -> {w_txt}")
+            if req.weather_temp_c is not None:
+                self.weather_temp_c = max(-20, min(50, int(req.weather_temp_c)))
+                events.append(f"室外天气温度 -> {self.weather_temp_c}°C")
             if req.action == "nfc_power":
                 cfg = self._live_rtos_cfg()
                 self.power_on = not self.power_on
@@ -2003,6 +2059,15 @@ class EmulatorSession:
                     "incoming_call": self.incoming_call,
                     "tcs_enabled": self.tcs_enabled,
                     "abs_enabled": self.abs_enabled,
+                    "tpms_enabled": self.tpms_enabled,
+                    "tpms_front_bar": self.tpms_front_bar,
+                    "tpms_rear_bar": self.tpms_rear_bar,
+                    "tpms_alert": self.tpms_alert,
+                    "gsm_signal": self.gsm_signal,
+                    "gps_signal": self.gps_signal,
+                    "weather_enabled": self.weather_enabled,
+                    "weather_type": self.weather_type,
+                    "weather_temp_c": self.weather_temp_c,
                     "interlock_reason": self._safety_interlock_reason(),
                 },
                 "pin": {

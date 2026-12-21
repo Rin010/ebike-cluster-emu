@@ -892,6 +892,52 @@
             <button id="btnCall" class="hb-btn" onclick="setSensor({action:sensorState.incoming_call?'hangup_call':'incoming_call'})">📞 来电</button>
           </div>
         </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>蓝牙胎压传感器 (TPMS)</b></span><span id="lblTpms" style="font-family:Consolas,monospace;">未连接</span></div>
+          <div class="hb-row">
+            <button id="btnTpms" class="hb-btn" onclick="setSensor({tpms_enabled:!sensorState.tpms_enabled})">🛞 胎压开关</button>
+            <button id="btnTpmsAlert" class="hb-btn" onclick="setSensor({tpms_alert:!sensorState.tpms_alert})">⚠ 胎压报警</button>
+          </div>
+          <div class="row" style="gap:6px;font-size:11px;color:#94a3b8;">
+            <span>前轮</span>
+            <input id="slTpmsF" type="range" min="1.0" max="3.5" step="0.1" value="1.8" style="flex:1;" oninput="document.getElementById('lblTpmsF').textContent=Number(this.value).toFixed(1)" onchange="setSensor({tpms_front_bar:Number(this.value)})" />
+            <span id="lblTpmsF" style="font-family:Consolas,monospace;color:#e2e8f0;">1.8</span>
+            <span>后轮</span>
+            <input id="slTpmsR" type="range" min="1.0" max="3.5" step="0.1" value="2.2" style="flex:1;" oninput="document.getElementById('lblTpmsR').textContent=Number(this.value).toFixed(1)" onchange="setSensor({tpms_rear_bar:Number(this.value)})" />
+            <span id="lblTpmsR" style="font-family:Consolas,monospace;color:#e2e8f0;">2.2</span>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>4G/GSM 信号 &amp; GPS 定位</b></span><span id="lblSignal">4G 4格 · GPS 强</span></div>
+          <div class="hb-row">
+            <button id="btnGsm0" class="hb-btn" style="min-width:40px;" onclick="setSensor({gsm_signal:0})">无信号</button>
+            <button id="btnGsm1" class="hb-btn" style="min-width:34px;" onclick="setSensor({gsm_signal:1})">1格</button>
+            <button id="btnGsm2" class="hb-btn" style="min-width:34px;" onclick="setSensor({gsm_signal:2})">2格</button>
+            <button id="btnGsm3" class="hb-btn" style="min-width:34px;" onclick="setSensor({gsm_signal:3})">3格</button>
+            <button id="btnGsm4" class="hb-btn active-green" style="min-width:34px;" onclick="setSensor({gsm_signal:4})">4格</button>
+          </div>
+          <div class="hb-row">
+            <button id="btnGps0" class="hb-btn" onclick="setSensor({gps_signal:0})">GPS 无</button>
+            <button id="btnGps1" class="hb-btn" onclick="setSensor({gps_signal:1})">GPS 弱</button>
+            <button id="btnGps2" class="hb-btn active-green" onclick="setSensor({gps_signal:2})">GPS 强</button>
+          </div>
+        </div>
+        <div class="sensor-item span2">
+          <div class="sensor-item-head"><span><b>天气与室外温度 (左屏天气图标)</b></span><span id="lblWeather">晴 · 23 °C</span></div>
+          <div class="row" style="gap:6px;">
+            <button id="btnWeatherOn" class="hb-btn active-green" style="flex:0;padding:4px 9px;" onclick="setSensor({weather_enabled:!sensorState.weather_enabled})">☁ 天气开关</button>
+            <select id="selWeatherType" onchange="setSensor({weather_type:Number(this.value)})" style="padding:4px 6px;">
+              <option value="1">☀ 晴</option>
+              <option value="2">⛅ 多云</option>
+              <option value="3">☁ 阴</option>
+              <option value="4">🌧 雨</option>
+              <option value="5">⛈ 雷阵雨</option>
+              <option value="6">❄ 雪</option>
+            </select>
+            <input id="slWeatherTemp" type="range" min="-10" max="45" step="1" value="23" style="flex:1;" oninput="document.getElementById('lblWeatherTemp').textContent=this.value+' °C'" onchange="setSensor({weather_temp_c:Number(this.value)})" />
+            <span id="lblWeatherTemp" style="font-family:Consolas,monospace;min-width:44px;text-align:right;">23 °C</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1442,6 +1488,44 @@ function renderSensorStates(s) {
   setCls('btnBle', s.ble_connected ? 'active' : '');
   setCls('btnCall', s.incoming_call ? 'active-green' : '');
   document.getElementById('lblBle').textContent = s.ble_connected ? 'BLE 已连' : 'BLE 断开';
+
+  // TPMS (胎压传感器)
+  setCls('btnTpms', s.tpms_enabled ? 'active-green' : '');
+  setCls('btnTpmsAlert', s.tpms_alert ? 'active-red' : '');
+  const fBar = Number(s.tpms_front_bar ?? 1.8).toFixed(1);
+  const rBar = Number(s.tpms_rear_bar ?? 2.2).toFixed(1);
+  if (document.getElementById('slTpmsF')) document.getElementById('slTpmsF').value = fBar;
+  if (document.getElementById('slTpmsR')) document.getElementById('slTpmsR').value = rBar;
+  if (document.getElementById('lblTpmsF')) document.getElementById('lblTpmsF').textContent = fBar;
+  if (document.getElementById('lblTpmsR')) document.getElementById('lblTpmsR').textContent = rBar;
+  if (document.getElementById('lblTpms')) {
+    document.getElementById('lblTpms').textContent = s.tpms_enabled
+      ? `${s.tpms_alert ? '⚠异常 ' : ''}${fBar}/${rBar} bar`
+      : '未连接';
+  }
+
+  // GSM (4G) & GPS
+  const gsm = Number(s.gsm_signal ?? 4);
+  const gps = Number(s.gps_signal ?? 2);
+  for (let i = 0; i <= 4; i++) setCls(`btnGsm${i}`, gsm === i ? (i === 0 ? 'active-red' : 'active-green') : '');
+  for (let i = 0; i <= 2; i++) setCls(`btnGps${i}`, gps === i ? (i === 0 ? 'active-red' : 'active-green') : '');
+  const gpsTxt = { 0: '无', 1: '弱', 2: '强' }[gps] || '强';
+  if (document.getElementById('lblSignal')) {
+    document.getElementById('lblSignal').textContent = `${gsm ? `4G ${gsm}格` : '4G 无信号'} · GPS ${gpsTxt}`;
+  }
+
+  // Weather
+  const wOn = s.weather_enabled !== false;
+  const wType = Number(s.weather_type ?? 1);
+  const wTemp = Number(s.weather_temp_c ?? 23);
+  setCls('btnWeatherOn', wOn ? 'active-green' : '');
+  if (document.getElementById('selWeatherType')) document.getElementById('selWeatherType').value = String(wType);
+  if (document.getElementById('slWeatherTemp')) document.getElementById('slWeatherTemp').value = String(wTemp);
+  if (document.getElementById('lblWeatherTemp')) document.getElementById('lblWeatherTemp').textContent = `${wTemp} °C`;
+  const wNames = { 1: '晴', 2: '多云', 3: '阴', 4: '雨', 5: '雷阵雨', 6: '雪' };
+  if (document.getElementById('lblWeather')) {
+    document.getElementById('lblWeather').textContent = wOn ? `${wNames[wType] || '晴'} · ${wTemp} °C` : '已隐藏';
+  }
 
   const banner = document.getElementById('interlockBanner');
   if (s.interlock_reason) {
