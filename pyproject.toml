@@ -1,0 +1,10 @@
+[project]
+name = "ebike-cluster-emu"
+version = "1.0.0"
+description = "PC Firmware Emulator for ACM32F403 DIS and BES2600 TFT firmwares"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:faulthandler"

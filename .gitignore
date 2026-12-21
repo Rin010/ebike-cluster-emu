@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Firmware binaries & user uploads (never commit firmware files)
+*.bin
+*.hex
+*.elf
+*.zip
+assets/
+uploads/
+extracted_fw/
+
+# Local artifacts / IDE
+*.png
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

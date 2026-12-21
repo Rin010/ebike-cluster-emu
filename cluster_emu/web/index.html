@@ -1,0 +1,2143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EV Cluster PC 固件模拟器 (ACM32F403 DIS + BES2600 TFT)</title>
+<style>
+  :root {
+    --bg: #0b101b;
+    --panel: #131b2c;
+    --panel2: #192338;
+    --border: #273552;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 13px;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: #1e293b; border: 1px solid var(--border); color: var(--muted);
+  }
+  .badge.ok { background: rgba(16,185,129,.15); border-color: var(--green); color: #6ee7b7; }
+  .badge.warn { background: rgba(245,158,11,.15); border-color: var(--amber); color: #fcd34d; }
+  .badge.err { background: rgba(239,68,68,.15); border-color: var(--red); color: #fca5a5; }
+  .badge.info { background: rgba(56,189,248,.15); border-color: var(--accent); color: #7dd3fc; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  select, input[type="text"], button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 12px;
+  }
+  button { cursor: pointer; font-weight: 600; transition: .15s; }
+  button:hover { border-color: var(--accent); background: #20304d; }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.success { background: #059669; border-color: #10b981; color: #fff; }
+  button.danger { background: #b91c1c; border-color: #ef4444; color: #fff; }
+  button.tab-active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  main {
+    display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px;
+    padding: 14px 20px; max-width: 1520px; margin: 0 auto;
+  }
+  @media (max-width: 1120px) { main { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card h2 {
+    margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: .5px;
+    color: var(--accent); display: flex; justify-content: space-between; align-items: center;
+  }
+
+  /* ===== Authentic EV Cluster Physical Cluster ===== */
+  .cluster-stage {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 14px 10px 10px;
+    background: radial-gradient(ellipse at center, #1d2638 0%, #0a0f1a 75%);
+    border: 1px solid var(--border); border-radius: 12px;
+  }
+  .cluster-bezel {
+    position: relative;
+    width: 100%; max-width: 660px;
+    aspect-ratio: 660 / 346;
+    border-radius: 26px;
+    background: linear-gradient(180deg, #1b1e24 0%, #07090c 9%, #030406 55%, #020305 100%);
+    border: 3px solid #2b313d;
+    box-shadow:
+      0 22px 45px rgba(0, 0, 0, .78),
+      inset 0 2px 3px rgba(255, 255, 255, .18),
+      inset 0 -3px 10px rgba(0, 0, 0, .92);
+    padding: 13px 16px 10px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    overflow: hidden;
+  }
+  /* Subtle curved glass reflection */
+  .cluster-bezel::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(125deg, rgba(255,255,255,.065) 0%, rgba(255,255,255,.018) 28%, transparent 44%);
+    border-radius: 23px;
+  }
+
+  /* Top indicator bar: exact 1:1 physical MZMIX2024 ISO LED row
+     [TurnL green] [(ABS) orange] [LowBat red] [OBD orange] [BT white]  |  READY (green)  |  [LowBeam green] [HighBeam blue] [Charge orange] [TurnR green] */
+  .cluster-top-icons {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 12px;
+    height: 30px;
+    position: relative; z-index: 2;
+  }
+  .top-left-icons, .top-right-icons {
+    display: flex; align-items: center; gap: 11px;
+  }
+  .top-right-icons { justify-content: flex-end; gap: 11px; }
+  .top-right-mid { display: flex; align-items: center; gap: 10px; margin-right: auto; padding-left: 22px; }
+  .icon-btn {
+    color: #161b24; display: inline-flex; align-items: center; justify-content: center;
+    user-select: none; cursor: pointer;
+    transition: color .12s, filter .12s, opacity .12s;
+  }
+  .icon-btn svg { display: block; }
+  .icon-btn.on-white { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.65)); }
+  .icon-btn.on-green { color: #16f268; filter: drop-shadow(0 0 7px rgba(22,242,104,.8)); }
+  .icon-btn.on-blue  { color: #2274ff; filter: drop-shadow(0 0 8px rgba(34,116,255,.9)); }
+  .icon-btn.on-amber { color: #ff8c12; filter: drop-shadow(0 0 7px rgba(255,140,18,.8)); }
+  .icon-btn.on-red   { color: #ff242c; filter: drop-shadow(0 0 7px rgba(255,36,44,.85)); }
+  .cluster-bezel.power-off .cluster-top-icons,
+  .cluster-bezel.power-off .tft-screen-frame,
+  .cluster-bezel.power-off .va-lcd { opacity: .04; filter: grayscale(1); transition: opacity .25s; }
+  .cluster-bezel.power-off .rgb-tube { background: #0c1018 !important; box-shadow: none !important; }
+
+  /* Physical Handlebar Switch Clusters */
+  .handlebar-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+  }
+  @media (max-width: 720px) { .handlebar-grid { grid-template-columns: 1fr; } }
+  .hb-box {
+    background: #0d1422; border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .hb-title {
+    font-size: 11.5px; font-weight: 700; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid #1e293b; padding-bottom: 4px;
+  }
+  .hb-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hb-btn {
+    flex: 1 1 auto; min-width: 64px; padding: 6px 8px; font-size: 11.5px; font-weight: 600;
+    background: #172236; border: 1px solid #2b3c5e; color: #dbeafe; border-radius: 7px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    user-select: none; touch-action: manipulation;
+  }
+  .hb-btn:hover { border-color: var(--accent); background: #1f2f4b; }
+  .hb-btn:active { transform: translateY(1px); }
+  .hb-btn.active { background: #0369a1; border-color: #38bdf8; color: #fff; box-shadow: 0 0 10px rgba(56,189,248,.35); }
+  .hb-btn.active-green { background: #047857; border-color: #10b981; color: #fff; box-shadow: 0 0 10px rgba(16,185,129,.35); }
+  .hb-btn.active-amber { background: #b45309; border-color: #f59e0b; color: #fff; box-shadow: 0 0 10px rgba(245,158,11,.35); }
+  .hb-btn.active-red { background: #b91c1c; border-color: #ef4444; color: #fff; box-shadow: 0 0 10px rgba(239,68,68,.4); }
+  .hb-btn.holding {
+    border-color: #fbbf24 !important;
+    background: #78350f !important;
+    color: #fef3c7 !important;
+    box-shadow: 0 0 14px rgba(251,191,36,.65);
+  }
+  .mf-key-btn {
+    width: 100%; min-height: 44px; padding: 8px 12px;
+    border-radius: 9px; border: 1.5px solid #38bdf8;
+    background: linear-gradient(180deg, #16243d, #0d1729);
+    color: #e0f2fe; font-size: 13px; font-weight: 700;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    user-select: none; touch-action: none;
+  }
+  .mf-key-btn:hover { background: linear-gradient(180deg, #1d3154, #112038); }
+  .mf-key-sub { font-size: 10.5px; font-weight: 500; color: #94a3b8; }
+  .hb-btn kbd {
+    font-size: 9.5px; padding: 1px 4px; border-radius: 3px;
+    background: rgba(0,0,0,.35); color: #94a3b8; font-family: Consolas, monospace;
+  }
+  /* Prominent Physical Power Key + Twist-Grip Throttle */
+  .power-throttle-row {
+    display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: stretch;
+    background: #080d18; border: 1px solid #22304c; border-radius: 9px; padding: 8px 10px;
+  }
+  .pwr-key-wrap {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  }
+  .pwr-key-btn {
+    width: 58px; height: 58px; border-radius: 50%; padding: 0;
+    border: 3px solid #10b981; background: radial-gradient(circle at 35% 30%, #164e3b, #062118);
+    color: #6ee7b7; font-size: 24px; font-weight: 900;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 16px rgba(16,185,129,.45), inset 0 2px 4px rgba(255,255,255,.15);
+    transition: .15s;
+  }
+  .pwr-key-btn:hover { transform: scale(1.04); }
+  .pwr-key-btn.off {
+    border-color: #ef4444; background: radial-gradient(circle at 35% 30%, #451218, #1a0709);
+    color: #fca5a5; box-shadow: 0 0 14px rgba(239,68,68,.35);
+  }
+  .pwr-key-btn.holding {
+    border-color: #fbbf24; box-shadow: 0 0 22px rgba(251,191,36,.8); transform: scale(.96);
+  }
+  .pwr-key-lbl { font-size: 10px; color: #94a3b8; text-align: center; line-height: 1.25; }
+
+  .throttle-wrap {
+    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+  }
+  .throttle-head {
+    display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #cbd5e1;
+  }
+  .throttle-grip-box {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .throttle-grip {
+    flex: 1; height: 34px; border-radius: 8px; position: relative; overflow: hidden;
+    background: repeating-linear-gradient(90deg, #161d2b 0px, #161d2b 6px, #0f1520 6px, #0f1520 10px);
+    border: 1.5px solid #334155; cursor: ew-resize; user-select: none; touch-action: none;
+  }
+  .throttle-fill {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 0%;
+    background: linear-gradient(90deg, rgba(16,185,129,.55), rgba(56,189,248,.7), rgba(245,158,11,.85));
+    pointer-events: none; transition: width .05s linear;
+  }
+  .throttle-grip-txt {
+    position: relative; z-index: 2; height: 100%; display: flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 700; color: #f8fafc; text-shadow: 0 1px 3px #000; pointer-events: none;
+  }
+  .throttle-hold-btn {
+    min-width: 78px; height: 34px; background: #0369a1; border-color: #38bdf8; color: #fff;
+    border-radius: 8px; font-size: 11.5px; font-weight: 700; user-select: none; touch-action: none;
+  }
+  .throttle-hold-btn.active { background: #d97706; border-color: #fbbf24; box-shadow: 0 0 12px rgba(245,158,11,.6); }
+  .key-event-bar {
+    background: #070b14; border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 10px; font-family: Consolas, monospace; font-size: 11.5px; color: #7dd3fc;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .ready-label {
+    font-size: 25px; font-weight: 900; font-style: italic; letter-spacing: 1px; line-height: 1;
+    color: #121c16;
+    font-family: "Segoe UI", "Arial Black", Arial, sans-serif;
+    transition: color .12s, text-shadow .12s;
+  }
+  .ready-label.on { color: #1cf46e; text-shadow: 0 0 12px rgba(28,244,110,.65); }
+  .ready-label.push { color: #fbbf24; text-shadow: 0 0 12px rgba(251,191,36,.65); }
+
+  /* Center body: Left RGB Pill | Flush 240x320 TFT | Exact 1:1 F2z 110 MAX VA SegLCD | Right RGB Pill (Manual p.9) */
+  .cluster-body {
+    flex: 1; display: grid;
+    grid-template-columns: 12px 170px 1fr 12px;
+    gap: 10px; align-items: stretch;
+    padding: 4px 2px 2px; position: relative; z-index: 2;
+    min-height: 0;
+  }
+
+  /* Left/Right 3-channel Common-RGB PWM vertical pill bars (Manual p.9 & p.10) */
+  .rgb-tube {
+    width: 10px; height: 92%; align-self: center; margin: 0 auto; border-radius: 999px;
+    background: rgb(82,232,255);
+    box-shadow: 0 0 14px rgba(82,232,255,.75), inset 0 0 3px rgba(255,255,255,.5);
+  }
+
+  /* Left BES2600 240x320 Full-Color TFT Screen (flush mount matching real glass panel) */
+  .tft-screen-frame {
+    position: relative;
+    width: 170px; height: 226px; align-self: center;
+    background: #04060a; border-radius: 2px; overflow: hidden;
+    border: 1px solid #121722;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .va-hw-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #161c26; transition: color .12s, filter .12s;
+  }
+  .va-hw-icon svg { display: block; }
+  .va-hw-icon.on-white { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.55)); }
+  .va-hw-icon.on-cyan  { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.55)); }
+  .va-hw-icon.on-green { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.55)); }
+  .va-hw-icon.on-amber { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.55)); }
+  .va-hw-icon.on-red   { color: #f8fafc; filter: drop-shadow(0 0 5px rgba(248,250,252,.55)); }
+  .sensor-panel {
+    background: #0b1120; border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .sensor-grid {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+  }
+  @media (max-width: 720px) { .sensor-grid { grid-template-columns: 1fr; } }
+  .sensor-item {
+    background: #080d18; border: 1px solid #1f2b44; border-radius: 8px;
+    padding: 6px 8px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .sensor-item-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 11px; color: #94a3b8;
+  }
+  .sensor-item-head b { color: #e2e8f0; }
+  .interlock-banner {
+    background: rgba(245,158,11,.14); border: 1px solid #d97706; color: #fcd34d;
+    border-radius: 7px; padding: 5px 10px; font-size: 11.5px; font-weight: 600;
+    display: none;
+  }
+  .interlock-banner.show { display: block; }
+  #tftImg {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+    image-rendering: auto;
+  }
+
+  /* Right VA / Segment LCD (ACM32F403 DIS — 1:1 physical glass geometry) */
+  .va-lcd {
+    height: 226px; align-self: center;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: 0 4px 0 6px;
+  }
+  .va-main-row {
+    display: flex; align-items: stretch; justify-content: space-between; gap: 8px;
+    flex: 1; min-height: 0;
+  }
+  .speed-block {
+    display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-start;
+    flex: 1; min-width: 0;
+  }
+  .speed-svg {
+    width: 248px; height: 128px; display: block;
+  }
+  .speed-unit {
+    display: flex; align-items: baseline; justify-content: flex-end; gap: 5px;
+    margin-top: 2px; margin-right: 4px;
+    line-height: 1;
+  }
+  /* Right column next to 188: MODE label -> MODE digit -> 3 stacked circular VA glass icons */
+  .mode-block {
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    width: 66px; padding-top: 4px; gap: 2px;
+  }
+  .mode-svg { width: 32px; height: 44px; display: block; }
+  .mode-icons-col {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    margin-top: 6px;
+  }
+
+  /* Middle-bottom row: Clock (88:88) | HighTemp + LowTemp | ODO (88888) | 2x2 miles/TRIP km/ODO (Manual p.9 & p.11) */
+  .va-sub-row {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 0 2px; margin-bottom: 3px; gap: 4px;
+  }
+  .va-mini-group { display: flex; align-items: flex-end; gap: 3px; }
+  .va-clock-svg { width: 76px; height: 23px; display: block; }
+  .va-temp-pair {
+    display: flex; align-items: flex-end; gap: 3px; padding-bottom: 1px;
+  }
+  .va-odo-svg { width: 90px; height: 23px; display: block; }
+  .va-odo-tags {
+    display: grid; grid-template-columns: auto auto; column-gap: 4px; row-gap: 2px;
+    align-items: center; padding-bottom: 1px;
+  }
+  .va-seg-tag { font-size: 10px; font-weight: 800; color: #161c26; line-height: 1; transition: color .1s; }
+  .va-seg-tag.on { color: #f8fafc; text-shadow: 0 0 6px rgba(248,250,252,.5); }
+  .va-bat-svg { width: 44px; height: 22px; display: block; }
+  .seglcd-ram-bar {
+    width: 100%; max-width: 660px; margin-top: 6px;
+    background: #070b14; border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 10px; font-family: Consolas, monospace; font-size: 10.5px;
+    color: #94a3b8; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seglcd-ram-hex { color: #38bdf8; letter-spacing: .3px; }
+
+  /* Bottom battery capsule [E | 10 segments | F] + 00% aligned flush with TFT bottom */
+  .va-bat-row {
+    display: flex; align-items: center; gap: 8px; padding-left: 2px;
+  }
+  .bat-shell {
+    flex: 1; height: 17px; border: 2px solid #f1f5f9; border-radius: 999px;
+    padding: 2px 3px; display: flex; align-items: center; gap: 2px;
+    background: #04060a;
+  }
+  .bat-cap {
+    font-size: 9.5px; font-weight: 900; color: #05070c; background: #f8fafc;
+    border-radius: 999px; min-width: 18px; height: 100%;
+    display: inline-flex; align-items: center; justify-content: center;
+    line-height: 1;
+  }
+  .bat-seg {
+    flex: 1; height: 100%; border-radius: 1px; background: #141a24;
+    transition: background-color .12s;
+  }
+  .bat-seg.on { background: #f8fafc; box-shadow: 0 0 5px rgba(248,250,252,.5); }
+  .bat-seg.low { background: #ef4444; box-shadow: 0 0 6px rgba(239,68,68,.65); }
+  .bat-pct-wrap {
+    display: flex; align-items: flex-end; gap: 2px; min-width: 64px; justify-content: flex-end;
+  }
+
+  /* Bottom chin: matte silkscreen brand wordmark + subtle ALS/IR sensor dots on bottom-right */
+  .cluster-chin {
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    padding: 4px 28px 0; position: relative; z-index: 2;
+  }
+  .cluster-brand {
+    grid-column: 2; text-align: center;
+    font-size: 21px; font-weight: 700; letter-spacing: .5px;
+    color: #4b5260; font-family: "Segoe UI", Arial, sans-serif;
+    line-height: 1; user-select: none;
+  }
+  .als-sensors {
+    grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 10px;
+    padding-right: 12px;
+  }
+  .als-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #1c222e, #07090d 72%);
+    border: 1px solid #161b24;
+  }
+
+  .cluster-footbar {
+    width: 100%; max-width: 650px; margin-top: 8px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .rgb-live-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border);
+    font-family: Consolas, monospace; font-size: 11px;
+  }
+  .rgb-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; border: 1px solid rgba(255,255,255,.3); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .control-row { display: flex; flex-direction: column; gap: 4px; }
+  .control-row label { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .control-row strong { color: var(--text); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .kv { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .kv-box { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+  .kv-box .k { font-size: 11px; color: var(--muted); }
+  .kv-box .v { font-size: 14px; font-weight: 700; margin-top: 2px; font-family: Consolas, monospace; }
+
+  pre.terminal {
+    margin: 0; background: #05080f; color: #a7f3d0; border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px; height: 210px; overflow: auto;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .ble-log {
+    background: #070b14; border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px; max-height: 125px; overflow: auto; font-family: Consolas, monospace; font-size: 11.5px;
+  }
+  .ble-item { padding: 3px 0; border-bottom: 1px dashed #1e293b; }
+  .tx { color: #7dd3fc; }
+  .rx { color: #6ee7b7; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .result-box {
+    background: #070b14; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.5;
+  }
+  .span2 { grid-column: 1 / -1; }
+  .color-input { width: 34px; height: 26px; padding: 1px; border: 1px solid var(--border); background: none; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <span>EV Cluster 固件模拟器</span>
+    <span id="disBadge" class="badge info">DIS</span>
+    <span id="tftBadge" class="badge ok">TFT</span>
+  </h1>
+  <div class="toolbar">
+    <select id="disSelect" title="选择 ACM32F403 DIS 固件"></select>
+    <button id="btnRtosMode" class="success" onclick="toggleRtosMode()" title="切换 ACM32F403 实时 FreeRTOS 硬件闭环模式（直接驱动真实 GPIO/ADC 寄存器与 UART 总线）">⚡ FreeRTOS 硬件闭环</button>
+    <button id="btnBootAnim" class="success" onclick="playBootAnimation()">▶ 播放开机动画</button>
+    <button id="btnBoot" class="primary" onclick="bootDis()">完整 FreeRTOS 启动 (RTT)</button>
+    <button onclick="refreshFirmwares()" title="重新扫描固件目录 (git pull 后点此刷新列表)">🔄 刷新列表</button>
+    <select id="tftSelect" title="选择 BES2600 TFT 固件"></select>
+    <label style="cursor:pointer;padding:6px 10px;background:#192338;border:1px solid #273552;border-radius:6px;font-size:12px;font-weight:600;">
+      上传 .bin
+      <input type="file" id="uploadFile" accept=".bin" style="display:none" onchange="uploadFw(this)" />
+    </label>
+  </div>
+</header>
+
+<main>
+  <!-- Left Column: Authentic EV Cluster Instrument Cluster + Telemetry -->
+  <section class="card">
+    <h2>
+      <span>实车仪表仿真 (左 BES2600 240×320 全彩屏 + 右 ACM32F403 段码屏 + 双侧实时 RGB 灯条)</span>
+      <span id="speedStatusBadge" class="badge">NORMAL</span>
+    </h2>
+
+    <div class="cluster-stage">
+      <div id="clusterBezel" class="cluster-bezel">
+        <!-- Top Status Bar: exact 1:1 physical MZMIX2024 ISO LED order & silhouettes (100% driven by ARM PWM 0x3F8FC / GPIO 0x40A) -->
+        <div class="cluster-top-icons">
+          <div class="top-left-icons">
+            <!-- 1. Left Turn Arrow (Green, PWM 0x02484901) -->
+            <span id="indLeft" class="icon-btn" title="左转向灯 PWM 0x02484901" onclick="sendPhysicalKey('turn_left','click')">
+              <svg width="26" height="20" viewBox="0 0 28 22"><path d="M1 11 L13 1 L13 6.5 L27 6.5 L27 15.5 L13 15.5 L13 21 Z" fill="currentColor"/></svg>
+            </span>
+            <!-- 2. (ABS) Brake Warning (Amber, PWM 0x01E83D01) -->
+            <span id="indAbs" class="icon-btn" title="ABS 指示灯 PWM 0x01E83D01">
+              <svg width="28" height="20" viewBox="0 0 32 22">
+                <circle cx="16" cy="11" r="8.2" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M5.5 4.2 A11 11 0 0 0 5.5 17.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <path d="M26.5 4.2 A11 11 0 0 1 26.5 17.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <text x="16" y="13.6" text-anchor="middle" font-size="6.8" font-weight="900" font-family="Arial,sans-serif" fill="currentColor">ABS</text>
+              </svg>
+            </span>
+            <!-- 3. Low Battery Pack Warning (Red, PWM 0x02584B01 — Manual p.9 & p.11) -->
+            <span id="indLowPwr" class="icon-btn" title="低电量指示灯 PWM 0x02584B01 (电量剩余最后一格)">
+              <svg width="26" height="19" viewBox="0 0 30 22">
+                <rect x="2" y="5" width="24" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+                <rect x="6" y="2" width="4.5" height="3" rx="0.6" fill="currentColor"/>
+                <rect x="17.5" y="2" width="4.5" height="3" rx="0.6" fill="currentColor"/>
+                <path d="M6.5 12 H11 M17 12 H21.5 M19.25 9.8 V14.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <!-- OBD hidden on F2z 110 MAX bezel per Manual p.9 (kept in DOM for PWM binding) -->
+            <span id="indObd" class="icon-btn" style="display:none" title="OBD 故障灯 PWM 0x02604C01"></span>
+            <!-- 4. Bluetooth (White, GPIO 0x40A — Manual p.9 & p.11) -->
+            <span id="indBt" class="icon-btn" style="margin-left:18px;" title="蓝牙指示灯 GPIO 0x40A">
+              <svg width="15" height="20" viewBox="0 0 16 22">
+                <path d="M3.5 6.5 L12.5 15 L8 19.5 V2.5 L12.5 7 L3.5 15.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+
+          <!-- 6. READY (Large Green, PWM 0x02684D01) -->
+          <div id="readyLabel" class="ready-label on" title="READY 指示灯 PWM 0x02684D01">READY</div>
+
+          <div class="top-right-icons">
+            <div class="top-right-mid">
+              <!-- 7. Low Beam Headlamp (Green, PWM 0x02504A01) -->
+              <span id="indBeam" class="icon-btn" title="近光灯 PWM 0x02504A01" onclick="sendPhysicalKey('beam','click')">
+                <svg width="25" height="18" viewBox="0 0 28 20">
+                  <path d="M12 4 C19 4 24 6.5 24 10 C24 13.5 19 16 12 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+                  <path d="M9 5.5 L2.5 8 M9 9 L2.5 11.5 M9 12.5 L2.5 15 M9 16 L2.5 18.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </span>
+              <!-- 8. High Beam Headlamp (Blue, PWM 0x02384701) -->
+              <span id="indHighBeam" class="icon-btn" title="远光灯 PWM 0x02384701" onclick="sendPhysicalKey('beam','click')">
+                <svg width="25" height="18" viewBox="0 0 28 20">
+                  <path d="M12 4 C19 4 24 6.5 24 10 C24 13.5 19 16 12 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+                  <path d="M9 5.5 H2.5 M9 8.5 H2.5 M9 11.5 H2.5 M9 14.5 H2.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </span>
+              <!-- 9. Charging Plug / Station (Amber, PWM 0x02304601) -->
+              <span id="indCharge" class="icon-btn" title="充电指示灯 PWM 0x02304601">
+                <svg width="22" height="20" viewBox="0 0 24 22">
+                  <rect x="3" y="2" width="11" height="17" rx="1.6" fill="none" stroke="currentColor" stroke-width="2"/>
+                  <rect x="5.5" y="4.5" width="6" height="5" fill="currentColor"/>
+                  <path d="M14 7 H17 V14 A2 2 0 0 0 21 14 V8 L19.5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M1 19.5 H16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </span>
+            </div>
+            <!-- 10. Right Turn Arrow (Green, PWM 0x02784F01) -->
+            <span id="indRight" class="icon-btn" title="右转向灯 PWM 0x02784F01" onclick="sendPhysicalKey('turn_right','click')">
+              <svg width="26" height="20" viewBox="0 0 28 22"><path d="M27 11 L15 1 L15 6.5 L1 6.5 L1 15.5 L15 15.5 L15 21 Z" fill="currentColor"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <!-- Main Body: Slim Left RGB | Flush 240x320 TFT | Exact 1:1 Right VA LCD | Slim Right RGB -->
+        <div class="cluster-body">
+          <div id="ledBarLeft" class="rgb-tube" title="左氛围灯 (3CH PWM RGB — 说明书 p.10: 绿色=能量回收 / 淡蓝色=可骑行 / 深蓝色=大功率·助力推行 / 橙色=边撑未收或未乘坐 / 红色=警示)"></div>
+
+          <div class="tft-screen-frame" title="BES2600 240×320 全彩智驾屏 (纯原生 ARM LVGL 8.x RGB565 帧缓冲)">
+            <img id="tftImg" src="/api/tft/frame.png?page=power" alt="BES2600 240x320 TFT" />
+          </div>
+
+          <div id="vaLcdBox" class="va-lcd" title="ACM32F403 DIS 真实硬件断码屏 (由固件 /dev/i2c0 @ 0x38 160-bit LCD RAM 逐段驱动，背光由 PWM 0x02204401 驱动)">
+            <!-- Band 1: Giant 188 + mph km/h | Right column: MODE + digit + 3 stacked icons (Manual p.9 & p.11) -->
+            <div class="va-main-row">
+              <div class="speed-block">
+                <svg id="speedSvg" class="speed-svg" viewBox="0 0 236 122" preserveAspectRatio="xMidYMid meet"></svg>
+                <div class="speed-unit">
+                  <span id="segMph" class="va-seg-tag" style="font-size:13.5px;">mph</span>
+                  <span id="segKmh" class="va-seg-tag" style="font-size:14.5px;">km/h</span>
+                </div>
+              </div>
+              <div class="mode-block">
+                <div id="segModeLbl" class="va-seg-tag" style="font-size:11px;letter-spacing:.7px;margin-bottom:2px;">MODE</div>
+                <svg id="modeSvg" class="mode-svg" viewBox="0 0 88 122" preserveAspectRatio="xMidYMid meet"></svg>
+                <!-- 3 stacked physical VA glass circular icons directly below MODE digit -->
+                <div class="mode-icons-col">
+                  <!-- Cruise Control (bit 56: disp_curise_value) -->
+                  <span id="segIcCruise" class="va-hw-icon" title="定速巡航 (SegLCD bit 56)">
+                    <svg width="21" height="21" viewBox="0 0 24 24">
+                      <path d="M5 17 A8.5 8.5 0 1 1 19 17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                      <path d="M12 13 L16.2 8.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                      <circle cx="12" cy="13.5" r="2" fill="currentColor"/>
+                      <path d="M3 7 L6.5 9.5 L4 10.5 Z" fill="currentColor"/>
+                    </svg>
+                  </span>
+                  <!-- Wrench / Vehicle Malfunction (bit 82: disp_malfunction_value) -->
+                  <span id="segIcFault" class="va-hw-icon" title="车辆维护/故障 (SegLCD bit 82)">
+                    <svg width="21" height="21" viewBox="0 0 24 24">
+                      <circle cx="12" cy="12" r="9.5" fill="currentColor"/>
+                      <path d="M15.6 7.4 A3.4 3.4 0 0 0 11 11.9 L7.4 15.5 A1.3 1.3 0 0 0 9.2 17.3 L12.8 13.7 A3.4 3.4 0 0 0 17.3 9.1 L15.2 11.2 L13.5 9.5 Z" fill="#030406"/>
+                    </svg>
+                  </span>
+                  <!-- Energy Recovery / EABS Recycle (bit 2: disp_recycle_value) -->
+                  <span id="segIcRecycle" class="va-hw-icon" title="动能回收 EABS (SegLCD bit 2)">
+                    <svg width="21" height="21" viewBox="0 0 24 24">
+                      <path d="M19 12 A7 7 0 0 1 6.8 16.6 M5 12 A7 7 0 0 1 17.2 7.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                      <path d="M17.5 4.8 L18.2 8.6 L14.5 7.8 Z M6.5 19.2 L5.8 15.4 L9.5 16.2 Z" fill="currentColor"/>
+                      <path d="M12.8 7.5 L9.8 12.6 H12.4 L11.2 16.8 L14.6 11.4 H12 Z" fill="currentColor"/>
+                    </svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Band 2: Clock 88:88 | HighTemp + LowTemp Battery Icons | ODO 88888 | 2x2 miles TRIP / km ODO (Manual p.9 & p.11) -->
+            <div class="va-sub-row">
+              <div class="va-mini-group" title="时钟 4 位数码管 + 冒号 (硬件 bit 4..19, 85..99, 88)">
+                <svg id="clockSvg" class="va-clock-svg" viewBox="0 0 404 124" preserveAspectRatio="xMidYMid meet"></svg>
+              </div>
+              <div class="va-temp-pair">
+                <!-- High Battery Temp (LEFT per Manual p.9, bit 3: disp_high_temp_value, >40°C) -->
+                <span id="segIcHiTemp" class="va-hw-icon" title="高温报警 (>40°C, SegLCD bit 3)">
+                  <svg width="23" height="20" viewBox="0 0 26 22">
+                    <rect x="2" y="10" width="22" height="10" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M5 15 H9 M17 15 H21 M19 13 V17" stroke="currentColor" stroke-width="1.4"/>
+                    <path d="M13 2 V11 M10.5 12 A2.5 2.5 0 1 0 15.5 12" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                    <circle cx="6.5" cy="5.5" r="1.9" fill="currentColor"/>
+                    <path d="M6.5 1.8 V2.9 M6.5 8.1 V9.2 M2.8 5.5 H3.9 M9.1 5.5 H10.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <!-- Low Battery Temp (RIGHT per Manual p.9, bit 83: disp_low_temp_value, <5°C) -->
+                <span id="segIcLoTemp" class="va-hw-icon" title="低温报警 (<5°C, SegLCD bit 83)">
+                  <svg width="23" height="20" viewBox="0 0 26 22">
+                    <rect x="2" y="10" width="22" height="10" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M5 15 H9 M17 15 H21 M19 13 V17" stroke="currentColor" stroke-width="1.4"/>
+                    <path d="M13 2 V11 M10.5 12 A2.5 2.5 0 1 0 15.5 12" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M6 2.5 V8.5 M3.4 4 L8.6 7 M8.6 4 L3.4 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="va-mini-group" title="总里程/小计 5 位数码管 + miles/km/TRIP/ODO (硬件 bit 26,27,106,120)">
+                <svg id="odoSvg" class="va-odo-svg" viewBox="0 0 484 124" preserveAspectRatio="xMidYMid meet"></svg>
+                <div class="va-odo-tags">
+                  <span id="segOdoMiles" class="va-seg-tag" style="font-size:8.5px;">miles</span>
+                  <span id="segOdoTrip" class="va-seg-tag" style="font-size:9px;">TRIP</span>
+                  <span id="segOdoKm" class="va-seg-tag" style="font-size:9px;">km</span>
+                  <span id="segOdoLbl" class="va-seg-tag" style="font-size:9.5px;letter-spacing:.2px;">ODO</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Band 3: Battery Capsule [E | 10 segments | F] + Percentage 00% -->
+            <div class="va-bat-row" title="10 格硬件电池条 [E..F] + 电量百分比 3 位数码管 (硬件 bit 20..25, 28..35, 100..115)">
+              <div class="bat-shell" id="batShell">
+                <span id="segBatE" class="bat-cap">E</span>
+              </div>
+              <div class="bat-pct-wrap">
+                <svg id="batPctSvg" class="va-bat-svg" viewBox="0 0 218 124" preserveAspectRatio="xMidYMid meet"></svg>
+                <span id="segBatPct" class="va-seg-tag" style="font-size:15px;">%</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="ledBarRight" class="rgb-tube" title="右氛围灯 (3CH PWM RGB — 说明书 p.10: 绿色=能量回收 / 淡蓝色=可骑行 / 深蓝色=大功率·助力推行 / 橙色=边撑未收或未乘坐 / 红色=警示)"></div>
+        </div>
+
+        <div class="cluster-chin">
+          <div class="cluster-brand">CLUSTER</div>
+          <div class="als-sensors" title="光敏传感器 ALS (visble_ad_raw_val) 与红外窗口">
+            <span class="als-dot"></span>
+            <span class="als-dot"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Left TFT Real Firmware LVGL View Switcher & Live RGB Telemetry -->
+      <div class="cluster-footbar">
+        <div class="row" style="gap:5px;">
+          <span>左屏原生 LVGL 页面:</span>
+          <button id="tabPower" class="tab-active" onclick="setTftPage('power')">功率面板</button>
+          <button id="tabMusic" onclick="setTftPage('music')">蓝牙音乐</button>
+          <button id="tabNav" onclick="setTftPage('nav')">导航页</button>
+          <button id="tabCharging" onclick="setTftPage('charging')">充电中</button>
+          <button id="tabChargeDone" onclick="setTftPage('charge_done')">已充满</button>
+          <button id="tabCall" onclick="setTftPage('call')">来电页</button>
+          <button id="tabQr" onclick="setTftPage('qr')">激活码</button>
+          <button id="tabPin" onclick="setTftPage('pin')">密码锁</button>
+          <button id="tabAlert" onclick="setTftPage('alert')">故障页</button>
+          <button id="tabSeat" onclick="setTftPage('seat')">座桶提示</button>
+        </div>
+        <div class="rgb-live-pill" title="实机硬件为 3 通道普通 RGB PWM (R/G/B 占空比)，无单颗 ARGB 寻址，左右灯条同步显示同一颜色">
+          <span class="rgb-dot" id="rgbDotL"></span>
+          <span id="rgbLiveText">3CH PWM RGB 同步中...</span>
+        </div>
+      </div>
+
+      <div class="seglcd-ram-bar" style="color:#fcd34d;border-color:#78350f;background:rgba(120,53,15,.16);">
+        <span>备注：因无控制器（ECU）固件，部分控制器联动功能（油门动力/边撑/巡航/倒车等）为模拟实现，可能与真机不匹配。</span>
+      </div>
+
+      <!-- Real ACM32F403 /dev/i2c0 @ 0x38 20-byte Segment LCD RAM Inspector -->
+      <div class="seglcd-ram-bar" title="由 ACM32F403 DIS 固件 seglcd_write (0x3B09C / 0x45588) 直接写入 SRAM 的 20 字节硬件断码屏显存">
+        <span id="segRamMeta">I2C 0x38 断码屏显存 (20B):</span>
+        <span id="segRamHex" class="seglcd-ram-hex">--</span>
+      </div>
+    </div>
+
+    <!-- Exact MZMIX2024 Physical Left & Right Handlebar Button Clusters -->
+    <div class="handlebar-grid">
+      <div class="hb-box">
+        <div class="hb-title">
+          <span>左手把物理按键 (左转向 / 右转向 / 多功能 / 双闪 / 巡航倒车 / 喇叭)</span>
+          <span style="font-size:10.5px;color:#64748b;">真实单/双/三击与长按</span>
+        </div>
+        <div class="hb-row">
+          <button id="btnTurnL" class="hb-btn" title="GPIOE[8] 左转向 (按下拉低/松开拉高，直通固件)"
+            onmousedown="physKeyDown('turn_left','btnTurnL')" onmouseup="physKeyUp('turn_left','btnTurnL')"
+            ontouchstart="event.preventDefault();physKeyDown('turn_left','btnTurnL')" ontouchend="event.preventDefault();physKeyUp('turn_left','btnTurnL')">◀ 左转向 <kbd>A</kbd></button>
+          <button id="btnTurnC" class="hb-btn" title="GPIOE[7] 转向回中 (按下拉低/松开拉高，直通固件)"
+            onmousedown="physKeyDown('turn_center','btnTurnC')" onmouseup="physKeyUp('turn_center','btnTurnC')"
+            ontouchstart="event.preventDefault();physKeyDown('turn_center','btnTurnC')" ontouchend="event.preventDefault();physKeyUp('turn_center','btnTurnC')">◉ 回中</button>
+          <button id="btnTurnR" class="hb-btn" title="GPIOD[11] 右转向 (按下拉低/松开拉高，直通固件)"
+            onmousedown="physKeyDown('turn_right','btnTurnR')" onmouseup="physKeyUp('turn_right','btnTurnR')"
+            ontouchstart="event.preventDefault();physKeyDown('turn_right','btnTurnR')" ontouchend="event.preventDefault();physKeyUp('turn_right','btnTurnR')">右转向 ▶ <kbd>D</kbd></button>
+        </div>
+        <div class="hb-row" style="margin-top:2px;">
+          <button id="btnMultifunction" class="hb-btn mf-key-btn"
+            title="GPIOF[2] 多功能按键 (零去抖 WebSocket 直通固件)：长按 ≥1.0s = 进入/退出菜单；单击=确认；双击=下移；三击=上移"
+            onmousedown="physKeyDown('multifunction','btnMultifunction')"
+            onmouseup="physKeyUp('multifunction','btnMultifunction')"
+            ontouchstart="event.preventDefault();physKeyDown('multifunction','btnMultifunction')"
+            ontouchend="event.preventDefault();physKeyUp('multifunction','btnMultifunction')">
+            <span>🎛 多功能按键 <kbd>M</kbd></span>
+            <span id="mfKeySub" class="mf-key-sub">长按 ≥1s 进菜单 · 单击确认 · 双/三击上下</span>
+          </button>
+        </div>
+        <div class="hb-row">
+          <button id="btnHazard" class="hb-btn" title="GPIOB[2] 双闪 (按下拉低/松开拉高，直通固件)"
+            onmousedown="physKeyDown('hazard','btnHazard')" onmouseup="physKeyUp('hazard','btnHazard')"
+            ontouchstart="event.preventDefault();physKeyDown('hazard','btnHazard')" ontouchend="event.preventDefault();physKeyUp('hazard','btnHazard')">⚠ 双闪 <kbd>X</kbd></button>
+          <button id="btnCustom" class="hb-btn"
+            title="巡航/倒车键 (WebSocket 直通控制器)：骑行中短按定速巡航；长按按住倒车 (R档)，松开退出"
+            onmousedown="physKeyDown('custom','btnCustom')" onmouseup="physKeyUp('custom','btnCustom')"
+            ontouchstart="event.preventDefault();physKeyDown('custom','btnCustom')" ontouchend="event.preventDefault();physKeyUp('custom','btnCustom')">★ 巡航 / 倒车 <kbd>C</kbd></button>
+          <button id="btnHorn" class="hb-btn"
+            onmousedown="hornStart()" onmouseup="hornStop()"
+            ontouchstart="event.preventDefault();hornStart()" ontouchend="event.preventDefault();hornStop()">🔊 喇叭 <kbd>H</kbd></button>
+        </div>
+        <div style="font-size:10.5px;color:#64748b;line-height:1.45;">
+          TFT v19.4 菜单: <b>长按 ≥1.0s</b> 进入/退出菜单 · <b>双击/三击</b> 下移/上移选「设置」· <b>单击</b> 进入/切换
+        </div>
+      </div>
+
+      <div class="hb-box">
+        <div class="hb-title">
+          <span>右手把物理按键 (自动灯光 / 近光 / 开机 / 减档 / 加档 / 油门 / 刹把)</span>
+          <span id="hbVolBadge" style="font-size:10.5px;color:#94a3b8;">VOL 60%</span>
+        </div>
+
+        <!-- Prominent Physical Power/AUTO Button & Spring-Return Twist-Grip Throttle -->
+        <div class="power-throttle-row">
+          <div class="pwr-key-wrap">
+            <button id="btnPowerKey" class="pwr-key-btn"
+              title="GPIOD[2] 开机键 (零去抖 WebSocket 直通固件)：按下拉低 / 松开拉高"
+              onmousedown="physKeyDown('power','btnPowerKey')" onmouseup="physKeyUp('power','btnPowerKey')"
+              ontouchstart="event.preventDefault();physKeyDown('power','btnPowerKey')" ontouchend="event.preventDefault();physKeyUp('power','btnPowerKey')">⏻</button>
+            <div id="pwrKeyLbl" class="pwr-key-lbl">开机 <kbd>O</kbd><br>单击/双击/长按</div>
+          </div>
+
+          <div class="throttle-wrap">
+            <div class="throttle-head">
+              <span><b>油门转把</b> (拖动或按住 <kbd>W</kbd> 拧油门，松手自动回弹)</span>
+              <span id="throttlePctLbl" style="font-family:Consolas,monospace;color:#38bdf8;">0% · 0°</span>
+            </div>
+            <div class="throttle-grip-box">
+              <div id="throttleGrip" class="throttle-grip"
+                onmousedown="throttleDragStart(event)" ontouchstart="throttleDragStart(event)">
+                <div id="throttleFill" class="throttle-fill"></div>
+                <div class="throttle-grip-txt">◀ 左右拖动拧转把 ▶</div>
+              </div>
+              <button id="btnThrottleHold" class="throttle-hold-btn"
+                onmousedown="throttleHoldStart()" onmouseup="throttleHoldEnd()" onmouseleave="throttleHoldEnd()"
+                ontouchstart="event.preventDefault();throttleHoldStart()" ontouchend="event.preventDefault();throttleHoldEnd()">
+                拧油门 <kbd>W</kbd>
+              </button>
+            </div>
+            <div class="row" style="justify-content:space-between;font-size:10.5px;color:#94a3b8;">
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+                <input id="chkThrottleSpring" type="checkbox" checked /> 自动回弹减速
+              </label>
+              <span>极速: MODE1=25 / MODE2=45 / MODE3=68</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hb-row">
+          <button id="btnAutoLamp" class="hb-btn" onclick="sendGpioPin('auto_lamp',true)" title="GPIOD[5] 自动灯光拨动开关 (直通固件)">☀ 自动灯光</button>
+          <button id="btnBeam" class="hb-btn" onclick="sendGpioPin('beam',true)" title="GPIOD[10] 近光灯拨动开关 (直通固件)">≡D 近光 <kbd>L</kbd></button>
+          <button id="btnMinus" class="hb-btn"
+            title="GPIOD[12] 减档键 (零去抖 WebSocket 直通固件)"
+            onmousedown="physKeyDown('minus','btnMinus')" onmouseup="physKeyUp('minus','btnMinus')"
+            ontouchstart="event.preventDefault();physKeyDown('minus','btnMinus')" ontouchend="event.preventDefault();physKeyUp('minus','btnMinus')">− 减档 <kbd>Q</kbd></button>
+          <button id="btnPlus" class="hb-btn"
+            title="GPIOD[3] 加档键 (零去抖 WebSocket 直通固件)"
+            onmousedown="physKeyDown('plus','btnPlus')" onmouseup="physKeyUp('plus','btnPlus')"
+            ontouchstart="event.preventDefault();physKeyDown('plus','btnPlus')" ontouchend="event.preventDefault();physKeyUp('plus','btnPlus')">+ 加档 <kbd>E</kbd></button>
+        </div>
+        <div class="hb-row">
+          <button id="btnBrake" class="hb-btn"
+            title="刹把开关 (低电平有效，零去抖 WebSocket 直通)"
+            onmousedown="physKeyDown('brake','btnBrake')" onmouseup="physKeyUp('brake','btnBrake')"
+            ontouchstart="event.preventDefault();physKeyDown('brake','btnBrake')" ontouchend="event.preventDefault();physKeyUp('brake','btnBrake')">🛑 刹把 <kbd>Space</kbd></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="interlockBanner" class="interlock-banner"></div>
+
+    <!-- Original Scooter Hardware Sensors Panel (from real DIS + TFT firmware peripherals) -->
+    <div class="sensor-panel">
+      <div class="hb-title">
+        <span>原车硬件传感器 &amp; 外设总成 (边撑 / 坐垫 / NFC / 龙头锁 / 充电器 / 光敏 ALS / 六轴 IMU / BMS温度 / 故障)</span>
+        <span id="pwmSummaryLbl" style="font-size:10px;font-family:Consolas,monospace;color:#64748b;">ARM PWM 驱动中</span>
+      </div>
+      <div class="sensor-grid">
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>边撑感应</b> (SIDE FILTER3)</span><span id="lblKickstand">已收起</span></div>
+          <div class="hb-row">
+            <button id="btnKickUp" class="hb-btn active-green" onclick="setSensor({kickstand_down:false})">边撑收起</button>
+            <button id="btnKickDown" class="hb-btn" onclick="setSensor({kickstand_down:true})">放下边撑 (锁P档)</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head">
+            <span><b>坐垫感应</b> (seat_ad)</span>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:10.5px;">
+              <input id="chkSeatInterlock" type="checkbox" checked onchange="setSensor({seat_interlock_enabled:this.checked})" /> 坐垫驻车联动
+            </label>
+          </div>
+          <div class="hb-row">
+            <button id="btnSeatOn" class="hb-btn active-green" onclick="setSensor({seat_occupied:true})">已落座</button>
+            <button id="btnSeatOff" class="hb-btn" onclick="setSensor({seat_occupied:false})">离座 (自动P档)</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>NFC 读卡器</b> (FM17622) &amp; <b>龙头锁</b></span><span id="lblHeadLock">龙头已解锁</span></div>
+          <div class="hb-row">
+            <button class="hb-btn" onclick="nfcPowerTap()">📡 NFC刷卡开关机</button>
+            <button class="hb-btn" onclick="setSensor({action:'nfc_seat'})">📡 NFC开座桶</button>
+            <button id="btnHeadLock" class="hb-btn" onclick="setSensor({head_locked:!sensorState.head_locked})">🔒 龙头锁</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>充电器感应</b> (bfg_charger_in)</span><span id="lblCharger">未插充电器</span></div>
+          <div class="hb-row">
+            <button id="btnChgNone" class="hb-btn active-green" onclick="setSensor({charger_state:'unplugged'})">未插</button>
+            <button id="btnChgFast" class="hb-btn" onclick="setSensor({charger_state:'charging'})">⚡ 充电中</button>
+            <button id="btnChgTrickle" class="hb-btn" onclick="setSensor({charger_state:'trickle'})">涓流养护</button>
+            <button id="btnChgFull" class="hb-btn" onclick="setSensor({charger_state:'full'})">已充满</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head">
+            <span><b>环境光传感器 ALS</b> (visble_ad)</span>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:10.5px;">
+              <input id="chkAutoBeam" type="checkbox" checked onchange="setSensor({auto_headlight:this.checked})" /> 自动大灯
+            </label>
+          </div>
+          <div class="row" style="gap:6px;">
+            <input id="slLux" type="range" min="0" max="1000" step="25" value="800" style="flex:1;" oninput="document.getElementById('lblLux').textContent=this.value+' lux'" onchange="setSensor({ambient_lux:Number(this.value)})" />
+            <span id="lblLux" style="font-family:Consolas,monospace;font-size:11px;min-width:58px;text-align:right;">800 lux</span>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>六轴 IMU</b> (LSM6DSX / QMI8658A)</span><span id="lblImu">直立正常</span></div>
+          <div class="hb-row">
+            <button id="btnImuUp" class="hb-btn active-green" onclick="setSensor({imu_state:'upright'})">直立</button>
+            <button id="btnImuFall" class="hb-btn" onclick="setSensor({imu_state:'fall'})">⚠ 侧倾倒车</button>
+            <button id="btnImuShock" class="hb-btn" onclick="setSensor({imu_state:'shock'})">🚨 震动报警</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>BMS 电池温度</b> (高/低温断码触发)</span><span id="lblTemp" style="font-family:Consolas,monospace;">25 °C</span></div>
+          <div class="row" style="gap:6px;">
+            <input id="slTemp" type="range" min="-20" max="75" step="1" value="25" style="flex:1;" oninput="document.getElementById('lblTemp').textContent=this.value+' °C'" onchange="setSensor({battery_temp_c:Number(this.value)})" />
+            <button class="hb-btn" style="flex:0;padding:3px 7px;" onclick="setSensor({battery_temp_c:-5})">-5°</button>
+            <button class="hb-btn" style="flex:0;padding:3px 7px;" onclick="setSensor({battery_temp_c:25})">25°</button>
+            <button class="hb-btn" style="flex:0;padding:3px 7px;" onclick="setSensor({battery_temp_c:62})">62°</button>
+          </div>
+        </div>
+        <div class="sensor-item">
+          <div class="sensor-item-head"><span><b>电控 (TCS/ABS) / 故障 / 蓝牙 / 来电</b></span><span id="lblBle">BLE 已连</span></div>
+          <div class="hb-row">
+            <button id="btnTcs" class="hb-btn active-green" onclick="setSensor({tcs_enabled:!sensorState.tcs_enabled})">TCS</button>
+            <button id="btnAbs" class="hb-btn active-green" onclick="setSensor({abs_enabled:!sensorState.abs_enabled})">ABS</button>
+            <button id="btnFault" class="hb-btn" onclick="setSensor({fault_active:!sensorState.fault_active})">🔧 故障</button>
+            <button id="btnBle" class="hb-btn active" onclick="setSensor({ble_connected:!sensorState.ble_connected})">ᛒ 蓝牙</button>
+            <button id="btnCall" class="hb-btn" onclick="setSensor({action:sensorState.incoming_call?'hangup_call':'incoming_call'})">📞 来电</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="key-event-bar">
+      <span id="keyEventLatest">按键事件就绪：点击左右把件按钮或直接按键盘快捷键测试</span>
+      <span id="keyEventTime" style="color:#64748b;">--:--:--</span>
+    </div>
+
+    <div class="kv">
+      <div class="kv-box"><div class="k">输入轮速 (RAW)</div><div class="v" id="kvRawSpd">23.0 km/h</div></div>
+      <div class="kv-box"><div class="k">ARM 实测表显</div><div class="v" id="kvDispSpd">-- km/h</div></div>
+      <div class="kv-box"><div class="k">TFT v17 电压</div><div class="v" id="kvVolt">--.--V</div></div>
+      <div class="kv-box"><div class="k">TFT v17 电流</div><div class="v" id="kvAmp">--.-A</div></div>
+    </div>
+
+    <div class="grid2">
+      <div class="control-row">
+        <label><span>轮速 (km/h)</span><strong id="lblSpeed">23</strong></label>
+        <input id="slSpeed" type="range" min="0" max="99" step="1" value="23" oninput="scheduleTelemetry()" />
+      </div>
+      <div class="control-row">
+        <label><span>电池电压 (V)</span><strong id="lblVolt">52.8 V</strong></label>
+        <input id="slVolt" type="range" min="0" max="72" step="0.1" value="52.8" oninput="scheduleTelemetry()" />
+      </div>
+      <div class="control-row">
+        <label><span>电机功率 (W，负值=动能回收)</span><strong id="lblPower">660 W</strong></label>
+        <input id="slPower" type="range" min="-1500" max="3000" step="10" value="660" oninput="scheduleTelemetry()" />
+      </div>
+      <div class="control-row" style="justify-content:center;gap:6px;">
+        <div class="row">
+          <label style="display:flex;gap:4px;align-items:center;cursor:pointer;color:var(--text);">
+            <input id="chkPark" type="checkbox" onchange="pushTelemetry()" /> P档
+          </label>
+          <label style="display:flex;gap:4px;align-items:center;cursor:pointer;color:var(--text);">
+            <input id="chkPush" type="checkbox" onchange="pushTelemetry()" /> 推行(5km/h)
+          </label>
+          <select id="rideModeSel" onchange="pushTelemetry()" style="padding:3px 6px;">
+            <option value="1">MODE 1</option>
+            <option value="2" selected>MODE 2</option>
+            <option value="3">MODE 3</option>
+          </select>
+        </div>
+        <label style="display:flex;gap:5px;align-items:center;cursor:pointer;color:var(--muted);font-size:11.5px;">
+          <input id="chkUartV" type="checkbox" checked onchange="pushTelemetry()" /> 注入 DIS→TFT 0x94/33 电压回包
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- Right Column: BLE v14 + Car-Type + IAP -->
+  <div style="display:flex;flex-direction:column;gap:14px;">
+    <section class="card">
+      <h2>
+        <span>BLE 5A A5 协议 &amp; MZMIX2024 Lighting v14</span>
+        <span id="v14Badge" class="badge">v14</span>
+      </h2>
+      <div class="row">
+        <button class="success" onclick="toggleF7(true)">F7 开启表显解锁 (01)</button>
+        <button class="danger" onclick="toggleF7(false)">F7 恢复 25km/h 限制 (00)</button>
+        <button onclick="sendRawBle('5AA5003E0170F7')">查询 F7</button>
+        <button onclick="sendRawBle('5AA5003E0170F1')">查询 F1</button>
+      </div>
+      <div class="grid2" style="background:var(--panel2);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+        <div class="control-row">
+          <label><span>P档灯效模式 (驻车)</span></label>
+          <div class="row">
+            <select id="pMode" onchange="applyF1()">
+              <option value="0">0 常亮</option>
+              <option value="1">1 频闪</option>
+              <option value="2" selected>2 呼吸</option>
+              <option value="3">3 交替</option>
+              <option value="4">4 彩虹</option>
+            </select>
+            <input id="pHz" type="text" value="4" style="width:40px" title="频率 Hz (1-16)" onchange="applyF1()" />
+            <input id="pC1" class="color-input" type="color" value="#ff69b4" onchange="applyF1()" />
+            <input id="pC2" class="color-input" type="color" value="#00d7ff" onchange="applyF1()" />
+          </div>
+        </div>
+        <div class="control-row">
+          <label><span>行驶灯效模式 (READY)</span></label>
+          <div class="row">
+            <select id="rMode" onchange="applyF1()">
+              <option value="0" selected>0 常亮</option>
+              <option value="1">1 频闪</option>
+              <option value="2">2 呼吸</option>
+              <option value="3">3 交替</option>
+              <option value="4">4 彩虹</option>
+            </select>
+            <input id="rHz" type="text" value="4" style="width:40px" title="频率 Hz (1-16)" onchange="applyF1()" />
+            <input id="rC1" class="color-input" type="color" value="#87cefa" onchange="applyF1()" />
+            <input id="rC2" class="color-input" type="color" value="#ff4fd8" onchange="applyF1()" />
+          </div>
+        </div>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="applyF1()">下发 F1 灯光配置</button>
+        <button onclick="presetLighting('rainbow')">行驶彩虹</button>
+        <button onclick="presetLighting('police')">红蓝交替</button>
+        <button onclick="presetLighting('breath')">冰蓝呼吸</button>
+      </div>
+      <div class="row">
+        <input id="rawBleHex" type="text" style="flex:1;min-width:180px;font-family:Consolas,monospace;" placeholder="输入 5A A5 原始帧 Hex..." value="5AA5003E0170F7" />
+        <button onclick="sendRawBle()">发送原始帧</button>
+      </div>
+      <div class="ble-log" id="bleLog">等待发送 5A A5 帧...</div>
+    </section>
+
+    <!-- 此功能并不代表可通刷,仅固件校验 -->
+    <section class="card" style="display:none;" data-hidden-reason="此功能并不代表可通刷,仅固件校验">
+      <h2><span>车型 SN 校验 &amp; 跨固件 IAP/OTA 通刷测试 (真实 ARM TEA 解密)</span></h2>
+      <div class="row">
+        <input id="snInput" type="text" value="0WDA" style="width:90px;font-family:Consolas,monospace;text-transform:uppercase;" />
+        <button onclick="checkSn()">查询 SN 车型表</button>
+        <button onclick="checkSn('0WDA')">0WDA (MZMIX2024)</button>
+        <button onclick="checkSn('0KDK')">0KDK (F2z 110 Max)</button>
+        <button onclick="checkSn('26DA')">26DA (Fz1 60)</button>
+      </div>
+      <div id="snResult" class="result-box" style="display:none;"></div>
+      <div class="row">
+        <select id="iapTargetSelect" style="flex:1;"></select>
+        <button class="primary" onclick="runIapTest()">执行 IAP 跨刷校验</button>
+      </div>
+      <div id="iapResult" class="result-box" style="display:none;"></div>
+    </section>
+  </div>
+
+  <!-- Bottom Full-Width: SEGGER RTT Console & CPU Hardware Stats -->
+  <section class="card span2">
+    <h2>
+      <span>ACM32F403 FreeRTOS SEGGER RTT 固件串口日志 &amp; 硬件状态</span>
+      <span id="cpuStats" style="font-size:11px;color:var(--muted);font-family:Consolas,monospace;"></span>
+    </h2>
+    <pre id="rttLog" class="terminal">点击顶部「完整 FreeRTOS 启动 (RTT)」即可在 Unicorn Cortex-M33 中从 Reset_Handler 完整启动 ACM32F403 固件，实时观察 Winbond W25Q64 SFDP、nvdata DMA 重建、UART 与 CAN 调度器初始化日志。</pre>
+    <div class="row">
+      <input id="consoleInput" type="text" style="flex:1;font-family:Consolas,monospace;" placeholder="向固件 RTT Down Buffer 发送调试命令 (需先完整启动)..." onkeydown="if(event.key==='Enter')sendConsole()" />
+      <button onclick="sendConsole()">发送至 RTT Console</button>
+    </div>
+  </section>
+</main>
+
+<script>
+let telTimer = null;
+let lastState = null;
+let currentTftPage = 'power';
+let f1SyncedForFw = null;
+let rgbBusy = false;
+let bootAnimPlaying = false;
+let rgbFrameCounter = 0;
+let rtosLive = false;
+let lastTftRev = -1;
+let lastSegRamHex = '';
+const RTOS_GPIO_HOLD_KEYS = new Set(['multifunction', 'power', 'plus', 'minus']);
+const RTOS_GPIO_PULSE_KEYS = new Set(['turn_left', 'turn_right', 'turn_center', 'hazard', 'beam', 'auto_lamp']);
+let btnState = { power_on: true, turn_signal: 'off', hazard: false, low_beam: true, high_beam: false, pass_beam: false, cruise: false, brake_active: false, seat_open: false, tcs_enabled: true, abs_enabled: true, media_playing: false, media_volume: 60 };
+let sensorState = { kickstand_down: false, seat_occupied: true, seat_interlock_enabled: true, head_locked: false, charger_state: 'unplugged', ambient_lux: 800, auto_headlight: true, imu_state: 'upright', battery_temp_c: 25, fault_active: false, ble_connected: true, incoming_call: false, interlock_reason: null };
+const TFT_TAB_IDS = {
+  power: 'tabPower', music: 'tabMusic', nav: 'tabNav',
+  charging: 'tabCharging', charge_done: 'tabChargeDone', call: 'tabCall',
+  qr: 'tabQr', pin: 'tabPin', alert: 'tabAlert', seat: 'tabSeat'
+};
+let odoKm = 3688.0;
+let hornAudioCtx = null;
+let hornOsc = null;
+
+// ===== 100% Hardware-Bit-Driven VA Segment LCD Renderer (ZERO fake JS digit tables!) =====
+// Every polygon is driven STRICTLY by its corresponding bit in ACM32F403's 20-byte I2C 0x38 LCD RAM!
+const SEG_DEFS = `<defs><filter id="segGlow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+
+function renderDigitBits(bits7, ox, oy=0, scale=1, onCol='#f8fafc', offCol='#121720') {
+  const s = bits7 || [0,0,0,0,0,0,0];
+  // Exact symmetric upright 84x120 physical VA LCD 7-segment geometry (uniform 15px bars, crisp 45° bevels): [A, B, C, D, E, F, G]
+  const polys = [
+    '12,2 72,2 60,16 24,16',                   // A (top)
+    '75,5 82,12 82,54 75,58 67,51 67,19',      // B (top-right, dead-vertical x=67..82)
+    '75,62 82,66 82,108 75,115 67,101 67,69',  // C (bottom-right, dead-vertical x=67..82)
+    '24,104 60,104 72,118 12,118',             // D (bottom, exact mirror of A)
+    '9,62 17,69 17,101 9,115 2,108 2,66',      // E (bottom-left, dead-vertical x=2..17)
+    '9,5 17,19 17,51 9,58 2,54 2,12',          // F (top-left, dead-vertical x=2..17)
+    '12,60 20,52.5 64,52.5 72,60 64,67.5 20,67.5', // G (middle, exact horizontal)
+  ];
+  return `<g transform="translate(${ox},${oy}) scale(${scale})">` +
+    polys.map((pts, i) =>
+      `<polygon points="${pts}" fill="${s[i] ? onCol : offCol}" ${s[i] ? 'filter="url(#segGlow)"' : ''} />`
+    ).join('') +
+    `</g>`;
+}
+
+function renderHundredsOne(on, ox, oy=0, scale=1, onCol='#f8fafc', offCol='#121720') {
+  const col = on ? onCol : offCol;
+  const flt = on ? 'filter="url(#segGlow)"' : '';
+  return `<g transform="translate(${ox},${oy}) scale(${scale})">` +
+    `<polygon points="10,5 17,12 17,54 10,58 2,54 2,12" fill="${col}" ${flt} />` +
+    `<polygon points="10,62 17,66 17,108 10,115 2,108 2,66" fill="${col}" ${flt} />` +
+    `</g>`;
+}
+
+function renderRealSegLcd(seg, clamped, gearParking, pushMode) {
+  if (!seg || !seg.supported) return;
+  // In live FreeRTOS hardware mode, keep 100% pure physical white VA glass (zero synthetic color tinting!)
+  const spdCol = (!seg.live_rtos && clamped) ? '#fbbf24' : '#f8fafc';
+  const ic = seg.icons || {};
+
+  // 0. Real hardware VA Segment LCD glass icon bits 0..4 (strictly from 160-bit I2C 0x38 RAM!)
+  document.getElementById('segIcCruise').className = 'va-hw-icon' + (ic.cruise ? ' on-white' : '');
+  document.getElementById('segIcRecycle').className = 'va-hw-icon' + (ic.recycle ? ' on-white' : '');
+  document.getElementById('segIcHiTemp').className = 'va-hw-icon' + (ic.high_temp ? ' on-white' : '');
+  document.getElementById('segIcLoTemp').className = 'va-hw-icon' + (ic.low_temp ? ' on-white' : '');
+  document.getElementById('segIcFault').className = 'va-hw-icon' + (ic.malfunction ? ' on-white' : '');
+
+  // 1. Speed (100s bit 148 + Tens mold[3] + Ones mold[2] / 'P' mold[1]) — crisp upright 1:1 geometry
+  document.getElementById('speedSvg').innerHTML =
+    SEG_DEFS +
+    renderHundredsOne(seg.speed_hundreds, 8, 1, 1.0, spdCol) +
+    renderDigitBits(seg.speed_tens, 42, 1, 1.0, spdCol) +
+    renderDigitBits(seg.speed_ones, 144, 1, 1.0, spdCol);
+
+  document.getElementById('segKmh').className = 'va-seg-tag' + (ic.kmh ? ' on' : '');
+  const mphEl = document.getElementById('segMph');
+  if (mphEl) mphEl.className = 'va-seg-tag' + (ic.mph ? ' on' : '');
+
+  // 2. MODE label (bit 144) + MODE glyph (mold[14])
+  document.getElementById('segModeLbl').className = 'va-seg-tag' + (ic.mode ? ' on' : '');
+  document.getElementById('modeSvg').innerHTML =
+    SEG_DEFS + renderDigitBits(seg.mode_segs, 2, 1, 1.0, '#f8fafc');
+
+  // 3. Clock 4 digits (mold[13..10]) + Colon (bit 88)
+  const ck = seg.clock || [[],[],[],[]];
+  const colFill = ic.colon ? '#f8fafc' : '#121720';
+  document.getElementById('clockSvg').innerHTML =
+    SEG_DEFS +
+    renderDigitBits(ck[0], 0, 2, 1.0) +
+    renderDigitBits(ck[1], 96, 2, 1.0) +
+    `<rect x="195" y="34" width="14" height="14" rx="2" fill="${colFill}" /><rect x="195" y="76" width="14" height="14" rx="2" fill="${colFill}" />` +
+    renderDigitBits(ck[2], 222, 2, 1.0) +
+    renderDigitBits(ck[3], 318, 2, 1.0);
+
+  // 4. ODO 5 digits (mold[9..5]) + km (bit 27) + ODO (bit 26)
+  const od = seg.odo || [[],[],[],[],[]];
+  document.getElementById('odoSvg').innerHTML =
+    SEG_DEFS +
+    renderDigitBits(od[0], 0, 2, 1.0) +
+    renderDigitBits(od[1], 100, 2, 1.0) +
+    renderDigitBits(od[2], 200, 2, 1.0) +
+    renderDigitBits(od[3], 300, 2, 1.0) +
+    renderDigitBits(od[4], 400, 2, 1.0);
+  const milesEl = document.getElementById('segOdoMiles');
+  if (milesEl) milesEl.className = 'va-seg-tag' + (ic.mile ? ' on' : '');
+  const tripEl = document.getElementById('segOdoTrip');
+  if (tripEl) tripEl.className = 'va-seg-tag' + (ic.trip ? ' on' : '');
+  document.getElementById('segOdoKm').className = 'va-seg-tag' + (ic.km ? ' on' : '');
+  document.getElementById('segOdoLbl').className = 'va-seg-tag' + (ic.odo ? ' on' : '');
+
+  // 5. Battery 10 hardware bar segments (bits 24..20, 100..104) + [E] & [F] capsule caps
+  const bars = seg.bat_bars || [0,0,0,0,0,0,0,0,0,0];
+  const litBars = bars.reduce((a, b) => a + b, 0);
+  const shell = document.getElementById('batShell');
+  shell.style.borderColor = ic.bat_e ? '#f1f5f9' : '#18202c';
+  const capOp = ic.bat_e ? 1 : 0.14;
+  let bhtml = `<span class="bat-cap" style="opacity:${capOp}">E</span>`;
+  for (let i = 0; i < 10; i++) {
+    const cls = bars[i] ? ((!seg.live_rtos && litBars <= 2) ? 'bat-seg low' : 'bat-seg on') : 'bat-seg';
+    bhtml += `<span class="${cls}"></span>`;
+  }
+  bhtml += `<span class="bat-cap" style="opacity:${capOp}">F</span>`;
+  shell.innerHTML = bhtml;
+
+  // 6. Battery % 3 digits (bit 112 + mold[16] + mold[15]) + % (bit 25)
+  document.getElementById('batPctSvg').innerHTML =
+    SEG_DEFS +
+    renderHundredsOne(seg.bat_hundreds, 4, 2, 1.0) +
+    renderDigitBits(seg.bat_tens, 34, 2, 1.0) +
+    renderDigitBits(seg.bat_ones, 132, 2, 1.0);
+  document.getElementById('segBatPct').className = 'va-seg-tag' + (ic.pct ? ' on' : '');
+
+  // 7. Top READY LED (in live RTOS mode, driven strictly by applyHwPwm(pwm.ready) from ARM 0x02684D01!)
+  if (!seg.live_rtos) {
+    const rl = document.getElementById('readyLabel');
+    if (pushMode) {
+      rl.textContent = 'READY'; rl.className = 'ready-label push';
+    } else if (gearParking) {
+      rl.textContent = 'READY'; rl.className = 'ready-label';
+    } else {
+      rl.textContent = 'READY'; rl.className = 'ready-label on';
+    }
+  }
+
+  // 8. Live 20-byte I2C 0x38 hardware LCD RAM hex monitor
+  const srcTag = seg.live_rtos ? 'LIVE FreeRTOS 原生直出' : 'ARM 沙盒渲染';
+  document.getElementById('segRamMeta').textContent =
+    `[${srcTag}] ${seg.bus} @ ${seg.i2c_addr} · ${seg.ram_addr} (${seg.lit_bits}/160 bits ON):`;
+  document.getElementById('segRamHex').textContent = seg.ram_hex;
+}
+
+function applyRgbBars(leds, noteText) {
+  if (!leds || !leds.length) return;
+  // Hardware is 3-channel Common-RGB PWM (non-ARGB): both left & right bars share one uniform (R, G, B)!
+  const [r, g, b] = leds[0] || [0, 0, 0];
+  const col = `rgb(${r},${g},${b})`;
+  const lum = r + g + b;
+  const hex = '#' + [r, g, b].map(v => v.toString(16).padStart(2,'0')).join('').toUpperCase();
+  const glow = (lum > 10)
+    ? `0 0 18px ${col}, 0 0 8px ${col}, inset 0 0 4px rgba(255,255,255,.55)`
+    : 'inset 0 0 4px rgba(0,0,0,.8)';
+
+  const barL = document.getElementById('ledBarLeft');
+  const barR = document.getElementById('ledBarRight');
+  barL.style.background = col;
+  barL.style.boxShadow = glow;
+  barR.style.background = col;
+  barR.style.boxShadow = glow;
+
+  document.getElementById('rgbDotL').style.background = col;
+  if (noteText) {
+    document.getElementById('rgbLiveText').textContent = `PWM(${r},${g},${b}) ${hex} · ${noteText}`;
+  }
+}
+
+async function api(url, opts={}) {
+  const r = await fetch(url, opts);
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.detail || JSON.stringify(data));
+  return data;
+}
+
+async function refreshFirmwares() {
+  const { firmwares } = await api('/api/firmwares');
+  const disSel = document.getElementById('disSelect');
+  const tftSel = document.getElementById('tftSelect');
+  const iapSel = document.getElementById('iapTargetSelect');
+  disSel.innerHTML = ''; tftSel.innerHTML = ''; iapSel.innerHTML = '';
+  for (const fw of firmwares) {
+    if (fw.kind === 'DIS') {
+      disSel.add(new Option(`[DIS] ${fw.name}`, fw.name));
+      iapSel.add(new Option(`${fw.name} (${fw.tag})`, fw.name));
+    } else if (fw.kind === 'TFT') {
+      tftSel.add(new Option(`[TFT] ${fw.name}`, fw.name));
+      iapSel.add(new Option(`${fw.name} (${fw.tag})`, fw.name));
+    }
+  }
+  disSel.onchange = async () => {
+    f1SyncedForFw = null;
+    const st = await api('/api/dis/load', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({name: disSel.value, boot: false})
+    });
+    renderState(st);
+  };
+  tftSel.onchange = async () => {
+    const st = await api('/api/tft/load', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({name: tftSel.value})
+    });
+    renderState(st);
+  };
+}
+
+function syncF1Inputs(f1) {
+  if (!f1) return;
+  document.getElementById('pMode').value = String(f1.parking.mode);
+  document.getElementById('pHz').value = String(f1.parking.hz);
+  document.getElementById('pC1').value = f1.parking.c1;
+  document.getElementById('pC2').value = f1.parking.c2;
+  document.getElementById('rMode').value = String(f1.running.mode);
+  document.getElementById('rHz').value = String(f1.running.hz);
+  document.getElementById('rC1').value = f1.running.c1;
+  document.getElementById('rC2').value = f1.running.c2;
+}
+
+function renderState(st) {
+  lastState = st;
+  const dis = st.dis || {};
+  const tft = st.tft || {};
+  const tel = st.telemetry || {};
+
+  if (dis.name) document.getElementById('disSelect').value = dis.name;
+  if (tft.name) document.getElementById('tftSelect').value = tft.name;
+  if (dis.f1_config && f1SyncedForFw !== dis.name) {
+    syncF1Inputs(dis.f1_config);
+    f1SyncedForFw = dis.name;
+  }
+
+  document.getElementById('disBadge').textContent = `DIS: ${dis.family || '?'} ${dis.rtos_live ? '(FreeRTOS实时闭环)' : (dis.booted ? '(FreeRTOS已启动)' : '(快速就绪)')}`;
+  document.getElementById('disBadge').className = 'badge ' + ((dis.rtos_live || dis.booted) ? 'ok' : 'info');
+  updateRtosButton(dis.rtos_live, dis.fsm_state);
+  document.getElementById('tftBadge').textContent = tft.has_power_panel_v17 ? 'TFT: Power Panel v17' : `TFT: ${tft.name || '?'}`;
+
+  const v14b = document.getElementById('v14Badge');
+  v14b.textContent = dis.has_lighting_v14 ? '支持 v14 F1/F7' : '原厂固件 (无 v14)';
+  v14b.className = 'badge ' + (dis.has_lighting_v14 ? 'ok' : 'warn');
+
+  const sp = dis.speed_eval || {};
+  const dispSpd = sp.display_kmh !== undefined ? Number(sp.display_kmh) : Number(tel.raw_speed_kmh || 0);
+  document.getElementById('kvRawSpd').textContent = `${Number(tel.raw_speed_kmh || 0).toFixed(1)} km/h`;
+  document.getElementById('kvDispSpd').textContent = `${dispSpd} km/h`;
+  document.getElementById('kvVolt').textContent = tft.volt_text || '--.--V';
+  document.getElementById('kvAmp').textContent = tft.amp_text || '--.-A';
+
+  renderRealSegLcd(dis.seglcd, !!sp.clamped, !!tel.gear_parking, !!tel.push_mode);
+
+  const sb = document.getElementById('speedStatusBadge');
+  if (sp.push_mode) { sb.textContent = '推行 5 km/h 限速'; sb.className = 'badge warn'; }
+  else if (sp.clamped) { sb.textContent = '触发 25 km/h 限速'; sb.className = 'badge err'; }
+  else if ((tel.raw_speed_kmh || 0) > 25) { sb.textContent = '已解除 25 km/h 限显'; sb.className = 'badge ok'; }
+  else { sb.textContent = '正常区间'; sb.className = 'badge info'; }
+
+  applyRgbBars(dis.rgb_leds, dis.has_lighting_v14 ? 'ARM v14 实时' : '原厂氛围灯');
+  if (dis.pwm) applyHwPwm(dis.pwm);
+
+  if (tel.tft_page) {
+    currentTftPage = tel.tft_page;
+    Object.entries(TFT_TAB_IDS).forEach(([p, id]) => {
+      const el = document.getElementById(id);
+      if (el) el.className = (p === currentTftPage) ? 'tab-active' : '';
+    });
+  }
+
+  // Sync hardware sensors UI
+  if (st.sensors) {
+    sensorState = st.sensors;
+    renderSensorStates(st.sensors);
+  }
+
+  // Sync sliders & checkboxes with backend telemetry (so handlebar buttons stay in sync!)
+  if (tel.raw_speed_kmh !== undefined) {
+    document.getElementById('slSpeed').value = Math.round(tel.raw_speed_kmh);
+    document.getElementById('lblSpeed').textContent = String(Math.round(tel.raw_speed_kmh));
+  }
+  if (tel.power_w !== undefined) {
+    document.getElementById('slPower').value = tel.power_w;
+    document.getElementById('lblPower').textContent = tel.power_w + ' W';
+  }
+  document.getElementById('chkPark').checked = !!tel.gear_parking;
+  document.getElementById('chkPush').checked = !!tel.push_mode;
+  if (tel.ride_mode) document.getElementById('rideModeSel').value = String(tel.ride_mode);
+
+  // Sync physical handlebar button states & top indicator bar
+  if (st.buttons) {
+    btnState = st.buttons;
+    renderButtonStates(st.buttons, tel);
+  }
+  if (st.key_events && st.key_events.length) {
+    const ev = st.key_events[st.key_events.length - 1];
+    document.getElementById('keyEventLatest').textContent = `[${ev.button}] ${ev.detail}`;
+    document.getElementById('keyEventTime').textContent = ev.time;
+  }
+
+  // Refresh left 240x320 TFT PNG frame (deduplicated + in-flight guarded to avoid frame pileup)
+  requestTftFrame(currentTftPage);
+
+  // BLE History
+  const log = document.getElementById('bleLog');
+  if (st.ble_history && st.ble_history.length) {
+    log.innerHTML = st.ble_history.slice().reverse().map(x =>
+      `<div class="ble-item"><span class="tx">TX: ${x.tx}</span> &nbsp;→&nbsp; <span class="rx">RX: ${x.rx}</span></div>`
+    ).join('');
+  } else {
+    log.textContent = '等待发送 5A A5 帧...';
+  }
+
+  // RTT Log & CPU stats
+  if (dis.stats) {
+    const s = dis.stats;
+    document.getElementById('cpuStats').textContent =
+      `insns=${s.insns.toLocaleString()} | sim=${s.sim_time_ms}ms | SysTick=${s.systick} | PendSV=${s.pendsv} | IRQ=${s.irq} | DMA=${s.dma} | FlashR/W=${s.flash_reads}/${s.flash_writes}`;
+  }
+  if (dis.rtt_log) {
+    const pre = document.getElementById('rttLog');
+    pre.textContent = dis.rtt_log;
+    pre.scrollTop = pre.scrollHeight;
+  }
+}
+
+function setTftPage(page) {
+  currentTftPage = page;
+  Object.entries(TFT_TAB_IDS).forEach(([p, id]) => {
+    const el = document.getElementById(id);
+    if (el) el.className = (p === page) ? 'tab-active' : '';
+  });
+  if (lastState) renderButtonStates(btnState, lastState.telemetry || {});
+  document.getElementById('tftImg').src = `/api/tft/frame.png?page=${page}&t=${Date.now()}`;
+}
+
+// ===== 100% Real-ARM Hardware Indicator LED Renderer (ZERO JS blink timers!) =====
+// Every top indicator LED & VA LCD backlight opacity comes straight from ACM32F403 0x1DBE0 -> 0x1C2E0 -> 0x3F8FC!
+function applyHwPwm(pwm) {
+  if (!pwm) return;
+  document.getElementById('indLeft').className = 'icon-btn' + ((pwm.left_turn || 0) > 0 ? ' on-green' : '');
+  document.getElementById('indRight').className = 'icon-btn' + ((pwm.right_turn || 0) > 0 ? ' on-green' : '');
+  document.getElementById('indCharge').className = 'icon-btn' + ((pwm.charge || 0) > 0 ? ' on-amber' : '');
+  document.getElementById('indAbs').className = 'icon-btn' + ((pwm.abs || 0) > 0 ? ' on-amber' : '');
+  document.getElementById('indBt').className = 'icon-btn' + ((pwm.ble || 0) > 0 ? ' on-white' : '');
+  document.getElementById('indObd').className = 'icon-btn' + ((pwm.obd || 0) > 0 ? ' on-amber' : '');
+  document.getElementById('indLowPwr').className = 'icon-btn' + ((pwm.low_power || 0) > 0 ? ' on-red' : '');
+  document.getElementById('indBeam').className = 'icon-btn' + ((pwm.low_beam || 0) > 0 ? ' on-green' : '');
+  const hb = document.getElementById('indHighBeam');
+  if (hb) hb.className = 'icon-btn' + ((pwm.high_beam || 0) > 0 ? ' on-blue' : '');
+  const rl = document.getElementById('readyLabel');
+  if (rl) {
+    rl.className = 'ready-label' + ((pwm.ready || 0) > 0 ? ' on' : '');
+  }
+
+  // Real ARM backlight PWM 0x02204401 (90..255) modulates VA LCD glass brightness
+  const bl = pwm.backlight !== undefined ? pwm.backlight : 255;
+  const vaBox = document.getElementById('vaLcdBox');
+  if (vaBox) vaBox.style.filter = `brightness(${(0.45 + (bl / 255) * 0.65).toFixed(2)})`;
+  const lbl = document.getElementById('pwmSummaryLbl');
+  if (lbl) lbl.textContent = `ARM PWM · BL=${bl} L=${pwm.left_turn||0} R=${pwm.right_turn||0} RDY=${pwm.ready||0} CHG=${pwm.charge||0}`;
+}
+
+function renderSensorStates(s) {
+  const setCls = (id, cls) => { const e = document.getElementById(id); if (e) e.className = 'hb-btn' + (cls ? ' ' + cls : ''); };
+  setCls('btnKickUp', !s.kickstand_down ? 'active-green' : '');
+  setCls('btnKickDown', s.kickstand_down ? 'active-red' : '');
+  document.getElementById('lblKickstand').textContent = s.kickstand_down ? '已放下 (锁P档)' : '已收起';
+
+  setCls('btnSeatOn', s.seat_occupied ? 'active-green' : '');
+  setCls('btnSeatOff', !s.seat_occupied ? 'active-amber' : '');
+  document.getElementById('chkSeatInterlock').checked = !!s.seat_interlock_enabled;
+
+  setCls('btnHeadLock', s.head_locked ? 'active-red' : '');
+  document.getElementById('lblHeadLock').textContent = s.head_locked ? '龙头已上锁' : '龙头已解锁';
+
+  setCls('btnChgNone', s.charger_state === 'unplugged' ? 'active-green' : '');
+  setCls('btnChgFast', s.charger_state === 'charging' ? 'active-amber' : '');
+  setCls('btnChgTrickle', s.charger_state === 'trickle' ? 'active' : '');
+  setCls('btnChgFull', s.charger_state === 'full' ? 'active-green' : '');
+  const chgMap = { unplugged: '未插充电器', charging: '⚡ 充电中', trickle: '涓流养护', full: '✅ 已充满' };
+  document.getElementById('lblCharger').textContent = chgMap[s.charger_state] || s.charger_state;
+
+  document.getElementById('chkAutoBeam').checked = !!s.auto_headlight;
+  document.getElementById('slLux').value = s.ambient_lux ?? 800;
+  document.getElementById('lblLux').textContent = `${s.ambient_lux ?? 800} lux`;
+
+  setCls('btnImuUp', s.imu_state === 'upright' ? 'active-green' : '');
+  setCls('btnImuFall', s.imu_state === 'fall' ? 'active-red' : '');
+  setCls('btnImuShock', s.imu_state === 'shock' ? 'active-amber' : '');
+  const imuMap = { upright: '直立正常', fall: '⚠ 侧倾倒车', shock: '🚨 震动报警' };
+  document.getElementById('lblImu').textContent = imuMap[s.imu_state] || s.imu_state;
+
+  document.getElementById('slTemp').value = s.battery_temp_c ?? 25;
+  document.getElementById('lblTemp').textContent = `${s.battery_temp_c ?? 25} °C`;
+
+  setCls('btnTcs', s.tcs_enabled !== false ? 'active-green' : '');
+  setCls('btnAbs', s.abs_enabled !== false ? 'active-green' : '');
+  setCls('btnFault', s.fault_active ? 'active-red' : '');
+  setCls('btnBle', s.ble_connected ? 'active' : '');
+  setCls('btnCall', s.incoming_call ? 'active-green' : '');
+  document.getElementById('lblBle').textContent = s.ble_connected ? 'BLE 已连' : 'BLE 断开';
+
+  const banner = document.getElementById('interlockBanner');
+  if (s.interlock_reason) {
+    banner.textContent = `🛡 硬件安全联锁生效：${s.interlock_reason}`;
+    banner.className = 'interlock-banner show';
+  } else {
+    banner.className = 'interlock-banner';
+  }
+}
+
+async function setSensor(patch) {
+  try {
+    const st = await api('/api/sensors', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(patch)
+    });
+    renderState(st);
+  } catch (e) {
+    console.warn('Sensor update error:', e);
+  }
+}
+
+async function nfcPowerTap() {
+  const wasOff = !btnState.power_on;
+  await setSensor({ action: 'nfc_power' });
+  if (wasOff && btnState.power_on) {
+    playBootAnimation();
+  }
+}
+
+function renderButtonStates(b, tel) {
+  const bezel = document.getElementById('clusterBezel');
+  bezel.classList.toggle('power-off', !b.power_on);
+
+  // Physical handlebar active highlights (Cluster bezel LEDs are driven ONLY by applyHwPwm from real ARM!)
+  const setCls = (id, cls) => { const e = document.getElementById(id); if (e) e.className = 'hb-btn' + (cls ? ' ' + cls : ''); };
+  setCls('btnAutoLamp', sensorState.auto_headlight ? 'active-green' : '');
+  setCls('btnBeam', b.low_beam ? 'active-green' : (b.high_beam ? 'active' : ''));
+  const beamBtn = document.getElementById('btnBeam');
+  if (beamBtn) beamBtn.innerHTML = (b.low_beam ? '≡D 近光(开) ' : '≡D 近光 ') + '<kbd>L</kbd>';
+  setCls('btnTurnL', b.turn_signal === 'left' ? 'active-green' : '');
+  setCls('btnTurnR', b.turn_signal === 'right' ? 'active-green' : '');
+  setCls('btnHazard', b.hazard ? 'active-amber' : '');
+  setCls('btnHorn', b.horn_active ? 'active-amber' : '');
+  setCls('btnCustom', b.cruise ? 'active-amber' : (tel.reverse_mode ? 'active-red' : (tel.push_mode ? 'active-amber' : '')));
+  const pwrBtn = document.getElementById('btnPowerKey');
+  if (pwrBtn) pwrBtn.classList.toggle('off', !b.power_on);
+  const pwrLbl = document.getElementById('pwrKeyLbl');
+  if (pwrLbl) {
+    if (!b.power_on) pwrLbl.innerHTML = '已关机<br>按开机键 <kbd>O</kbd>';
+    else if (currentTftPage === 'pin') pwrLbl.innerHTML = '密码页: 进位<br>演示码 1234';
+    else pwrLbl.innerHTML = (tel.gear_parking ? 'P档 · ' : 'READY · ') + '<kbd>O</kbd><br>单击/双击/长按';
+  }
+  setCls('btnBrake', b.brake_active ? 'active-red' : '');
+  const volBadge = document.getElementById('hbVolBadge');
+  if (volBadge) volBadge.textContent = `VOL ${b.media_volume ?? 60}%`;
+}
+
+// ===== Real Physical Key Multi-Gesture Recognizer (Click / Double / Triple / Long-Press) =====
+// ===== Zero-Debounce Direct Hardware GPIO / WebSocket I/O =====
+// ZERO frontend debounce, ZERO click/double/triple/long timers: every press/release edge goes straight to firmware!
+const physKeyTrack = {};
+let ioWs = null;
+
+function connectIoWs() {
+  if (ioWs && (ioWs.readyState === WebSocket.OPEN || ioWs.readyState === WebSocket.CONNECTING)) return;
+  const proto = (location.protocol === 'https:') ? 'wss:' : 'ws:';
+  try {
+    ioWs = new WebSocket(`${proto}//${location.host}/ws/io`);
+    ioWs.onclose = () => { ioWs = null; setTimeout(connectIoWs, 1200); };
+    ioWs.onerror = () => { try { ioWs.close(); } catch (e) {} };
+  } catch (e) {
+    ioWs = null;
+  }
+}
+
+function updateRtosButton(isLive, fsmState) {
+  rtosLive = !!isLive;
+  const btn = document.getElementById('btnRtosMode');
+  if (!btn) return;
+  if (rtosLive) {
+    const fsmNames = { 0: 'INIT', 1: 'POWER_ON', 2: 'POWER_OFF', 3: 'POWER_DOWN', 4: 'READY', 5: 'LOW_PWR' };
+    const fn = (fsmState !== undefined && fsmState !== null) ? ` · FSM:${fsmNames[fsmState] || fsmState}` : '';
+    btn.className = 'success';
+    btn.textContent = `🟢 FreeRTOS 实时硬件闭环${fn}`;
+  } else {
+    btn.className = '';
+    btn.textContent = '⚡ 启动 FreeRTOS 硬件闭环';
+  }
+}
+
+async function toggleRtosMode() {
+  const btn = document.getElementById('btnRtosMode');
+  if (btn) btn.disabled = true;
+  try {
+    if (rtosLive) {
+      const st = await api('/api/rtos/stop', { method: 'POST' });
+      renderState(st);
+    } else {
+      if (btn) btn.textContent = '⏳ 正在从 Reset_Handler 启动 FreeRTOS...';
+      const st = await api('/api/rtos/start', { method: 'POST' });
+      renderState(st);
+    }
+  } catch (e) {
+    alert('切换 FreeRTOS 模式失败: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function sendGpioPin(key, pressed) {
+  if (ioWs && ioWs.readyState === WebSocket.OPEN) {
+    ioWs.send(JSON.stringify({ type: 'gpio_key', key, pressed: !!pressed }));
+    return;
+  }
+  fetch('/api/gpio_key', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ key, pressed: !!pressed })
+  }).then(r => r.json()).then(res => { if (res && res.state) renderState(res.state); }).catch(() => {});
+}
+
+async function sendPhysicalKey(key, gesture='click') {
+  sendGpioPin(key, gesture !== 'up');
+}
+
+function physKeyDown(key, elId) {
+  const el = elId ? document.getElementById(elId) : null;
+  let tr = physKeyTrack[key];
+  if (!tr) tr = physKeyTrack[key] = { isDown: false, elId: elId || null };
+  tr.elId = elId || tr.elId;
+  if (tr.isDown) return;
+  tr.isDown = true;
+  tr.downAt = performance.now();
+  if (el) el.classList.add('holding');
+  if (key === 'multifunction') {
+    const sub = document.getElementById('mfKeySub');
+    clearInterval(tr.uiTimer);
+    tr.uiTimer = setInterval(() => {
+      if (!tr.isDown) { clearInterval(tr.uiTimer); return; }
+      const sec = ((performance.now() - tr.downAt) / 1000).toFixed(1);
+      if (sub) sub.textContent = Number(sec) >= 0.9 ? `已按住 ${sec}s ✓ 可松手` : `按住中 ${sec}s (≥1.0s 进菜单)...`;
+    }, 80);
+  }
+  sendGpioPin(key, true);
+}
+
+function physKeyUp(key, elId) {
+  const tr = physKeyTrack[key];
+  const resolvedId = elId || (tr && tr.elId);
+  const el = resolvedId ? document.getElementById(resolvedId) : null;
+  if (el) el.classList.remove('holding');
+  if (tr && tr.uiTimer) { clearInterval(tr.uiTimer); tr.uiTimer = null; }
+  if (key === 'multifunction') {
+    const sub = document.getElementById('mfKeySub');
+    if (sub) sub.textContent = '长按 ≥1s 进菜单 · 单击确认 · 双/三击上下';
+  }
+  if (!tr || !tr.isDown) return;
+  tr.isDown = false;
+  sendGpioPin(key, false);
+}
+
+function releaseAllPhysKeys() {
+  for (const [k, tr] of Object.entries(physKeyTrack)) {
+    if (tr && tr.isDown) physKeyUp(k, tr.elId);
+  }
+  hornStop();
+}
+
+async function playBootAnimation() {
+  if (bootAnimPlaying) return;
+  bootAnimPlaying = true;
+  const btn = document.getElementById('btnBootAnim');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api('/api/seglcd/boot_anim');
+    const frames = data.frames || [];
+    const stepMs = data.frame_ms || 95;
+    document.getElementById('keyEventLatest').textContent =
+      `[BOOT] 正在播放 ACM32F403 DIS 真实 mold[0] ${frames.length} 帧断码扫屏 + ARM 真实 RGB PWM...`;
+    for (let i = 0; i < frames.length; i++) {
+      renderRealSegLcd(frames[i], false, false, false);
+      if (frames[i].rgb_leds) {
+        applyRgbBars(frames[i].rgb_leds, `ARM 开机扫屏 ${i+1}/${frames.length}`);
+      }
+      await new Promise(res => setTimeout(res, stepMs));
+    }
+    if (lastState) renderState(lastState);
+    document.getElementById('keyEventLatest').textContent =
+      `[BOOT] 开机自检完成 (${frames.length} 帧真实 mold[0] 断码显存由 ACM32F403 固件直接输出)`;
+  } catch (e) {
+    console.warn('Boot anim error:', e);
+  } finally {
+    bootAnimPlaying = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+function hornStart() {
+  sendPhysicalKey('horn', 'down');
+  try {
+    if (!hornAudioCtx) hornAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (hornOsc) return;
+    hornOsc = hornAudioCtx.createOscillator();
+    const gain = hornAudioCtx.createGain();
+    hornOsc.type = 'sawtooth';
+    hornOsc.frequency.value = 460;
+    gain.gain.value = 0.08;
+    hornOsc.connect(gain);
+    gain.connect(hornAudioCtx.destination);
+    hornOsc.start();
+  } catch (e) {}
+}
+
+function hornStop() {
+  if (hornOsc) {
+    try { hornOsc.stop(); } catch (e) {}
+    hornOsc = null;
+  }
+  if (btnState.horn_active) sendPhysicalKey('horn', 'up');
+}
+
+// ===== Realistic Spring-Return Twist-Grip Throttle (Drag / Hold / W key) =====
+let throttlePos = 0.0;
+let throttleDragging = false;
+let throttleHolding = false;
+let throttleActive = false;
+let throttleSimSpeed = 23.0;
+let throttleLastSend = 0;
+let throttleInFlight = false;
+
+function updateThrottleUi() {
+  const pct = Math.round(throttlePos * 100);
+  const deg = Math.round(throttlePos * 60);
+  document.getElementById('throttleFill').style.width = `${pct}%`;
+  document.getElementById('throttlePctLbl').textContent = `${pct}% · ${deg}°`;
+  const hb = document.getElementById('btnThrottleHold');
+  if (hb) hb.classList.toggle('active', throttleHolding || throttlePos > 0.02);
+}
+
+function setThrottleFromClientX(clientX) {
+  const el = document.getElementById('throttleGrip');
+  const rect = el.getBoundingClientRect();
+  throttlePos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  updateThrottleUi();
+}
+
+function throttleDragStart(e) {
+  if (sensorState.interlock_reason) return;
+  if (!throttleActive) throttleSimSpeed = Number(document.getElementById('slSpeed').value) || 0;
+  throttleDragging = true;
+  throttleActive = true;
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  setThrottleFromClientX(cx);
+  if (btnState.power_on && document.getElementById('chkPark').checked) {
+    document.getElementById('keyEventLatest').textContent = '[控制器保护] 当前处于 P 档，拧油门无效！请先按开机键或收起边撑解除 P 档';
+  }
+}
+
+window.addEventListener('mousemove', (e) => {
+  if (throttleDragging) setThrottleFromClientX(e.clientX);
+});
+window.addEventListener('touchmove', (e) => {
+  if (throttleDragging && e.touches.length) setThrottleFromClientX(e.touches[0].clientX);
+});
+window.addEventListener('mouseup', () => {
+  releaseAllPhysKeys();
+  if (throttleDragging) {
+    throttleDragging = false;
+    if (document.getElementById('chkThrottleSpring').checked) {
+      throttlePos = 0;
+      updateThrottleUi();
+    }
+  }
+});
+window.addEventListener('touchend', () => {
+  if (throttleDragging) {
+    throttleDragging = false;
+    if (document.getElementById('chkThrottleSpring').checked) {
+      throttlePos = 0;
+      updateThrottleUi();
+    }
+  }
+});
+
+function throttleHoldStart() {
+  if (sensorState.interlock_reason) return;
+  if (!throttleActive) throttleSimSpeed = Number(document.getElementById('slSpeed').value) || 0;
+  throttleHolding = true;
+  throttleActive = true;
+  if (btnState.power_on && document.getElementById('chkPark').checked) {
+    document.getElementById('keyEventLatest').textContent = '[控制器保护] 当前处于 P 档，拧油门无效！请先按开机键或收起边撑解除 P 档';
+  }
+  updateThrottleUi();
+}
+function throttleHoldEnd() {
+  if (!throttleHolding) return;
+  throttleHolding = false;
+  if (document.getElementById('chkThrottleSpring').checked) {
+    throttlePos = 0;
+  }
+  updateThrottleUi();
+}
+
+setInterval(async () => {
+  if (bootAnimPlaying || !btnState.power_on) return;
+  const springOn = document.getElementById('chkThrottleSpring').checked;
+  const parked = document.getElementById('chkPark').checked;
+  const push = document.getElementById('chkPush').checked;
+  const mode = Number(document.getElementById('rideModeSel').value) || 2;
+
+  if (throttleHolding) {
+    throttlePos = Math.min(1.0, throttlePos + 0.14);
+    updateThrottleUi();
+  }
+
+  const activeInput = throttleHolding || throttleDragging || throttlePos > 0.01;
+  if (!throttleActive && !activeInput) {
+    throttleSimSpeed = Number(document.getElementById('slSpeed').value) || 0;
+    return;
+  }
+  if (!activeInput && (!springOn || btnState.cruise)) {
+    throttleActive = false;
+    return;
+  }
+  const baseV = Number(document.getElementById('slVolt').value) || 52.8;
+  const underVoltage = baseV <= 42.0; // Manual p.24: 控制器欠压保护值 42±0.5V
+  const revMode = !!(lastState && lastState.telemetry && lastState.telemetry.reverse_mode);
+  let justStopped = false;
+  if (parked || btnState.brake_active || underVoltage) {
+    if (btnState.brake_active && throttleSimSpeed > 0) {
+      throttleSimSpeed = Math.max(0, throttleSimSpeed - 6.0);
+      if (throttleSimSpeed <= 0.05) { throttleSimSpeed = 0; justStopped = true; }
+    } else if (underVoltage && throttleSimSpeed > 0) {
+      throttleSimSpeed = Math.max(0, throttleSimSpeed - 2.5);
+      if (throttleSimSpeed <= 0.05) { throttleSimSpeed = 0; justStopped = true; }
+    } else {
+      throttleActive = false;
+      return;
+    }
+  } else {
+    // Manual p.11 & p.24: R档倒车限速 3km/h, A档助力推行限速 5km/h, 1/2/3档逐步提速
+    const modeMax = revMode ? 3.0 : (push ? 5.0 : (mode === 1 ? 15.0 : (mode === 2 ? 25.0 : 45.0)));
+    const targetSpd = throttlePos * modeMax;
+    if (targetSpd > throttleSimSpeed) {
+      throttleSimSpeed = Math.min(targetSpd, throttleSimSpeed + (2.0 + throttlePos * 3.8));
+    } else if (springOn && !btnState.cruise) {
+      throttleSimSpeed = Math.max(targetSpd, throttleSimSpeed - 2.2);
+      if (!activeInput && throttleSimSpeed <= 0.05) { throttleSimSpeed = 0; justStopped = true; }
+    } else if (!btnState.cruise) {
+      throttleSimSpeed = targetSpd;
+    }
+  }
+
+  const spdRound = Math.round(throttleSimSpeed);
+  // Manual p.24: 标称 400W / 48V / 过流保护 20±1A (峰值约 960W)
+  const powerW = (parked || underVoltage)
+    ? 0
+    : (btnState.brake_active
+      ? (spdRound > 2 ? -180 : 0)
+      : Math.round(
+          (throttlePos > 0.02 || btnState.cruise)
+            ? (120 + Math.pow(Math.max(throttlePos, btnState.cruise ? 0.38 : 0), 1.6) * 840)
+            : (throttleSimSpeed > 2 ? -55 : 0)
+        ));
+  const sagV = Math.max(0, Math.round((baseV - Math.max(0, powerW) * 0.0008) * 10) / 10);
+
+  document.getElementById('slSpeed').value = spdRound;
+  document.getElementById('lblSpeed').textContent = String(spdRound);
+  document.getElementById('slPower').value = powerW;
+  document.getElementById('lblPower').textContent = powerW + ' W';
+
+  const now = performance.now();
+  if ((!throttleInFlight && now - throttleLastSend >= 140) || justStopped) {
+    if (justStopped) throttleActive = false;
+    throttleInFlight = true;
+    throttleLastSend = now;
+    try {
+      const st = await api('/api/telemetry', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          raw_speed_kmh: spdRound,
+          voltage_v: sagV,
+          power_w: powerW,
+          push_mode: push,
+          gear_parking: parked,
+          ride_mode: mode,
+          inject_uart_voltage: document.getElementById('chkUartV').checked,
+          tft_page: currentTftPage,
+        })
+      });
+      renderState(st);
+    } catch (e) {
+    } finally {
+      throttleInFlight = false;
+    }
+  }
+}, 100);
+
+window.addEventListener('blur', () => {
+  releaseAllPhysKeys();
+});
+
+// Keyboard shortcuts: pure zero-debounce raw down/up edges straight over WebSocket!
+window.addEventListener('keydown', (e) => {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'w') throttleHoldStart();
+  else if (k === 'o' || k === 'p') physKeyDown('power', 'btnPowerKey');
+  else if (k === 'm') physKeyDown('multifunction', 'btnMultifunction');
+  else if (k === 'q' || k === '-') physKeyDown('minus', 'btnMinus');
+  else if (k === 'e' || k === '=' || k === '+') physKeyDown('plus', 'btnPlus');
+  else if (k === 'c') physKeyDown('custom', 'btnCustom');
+  else if (k === 'a') physKeyDown('turn_left', 'btnTurnL');
+  else if (k === 'd') physKeyDown('turn_right', 'btnTurnR');
+  else if (k === 'x') physKeyDown('hazard', 'btnHazard');
+  else if (k === 'l') sendGpioPin('beam', true);
+  else if (k === 'h') hornStart();
+  else if (e.code === 'Space') { e.preventDefault(); physKeyDown('brake', 'btnBrake'); }
+});
+window.addEventListener('keyup', (e) => {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'w') throttleHoldEnd();
+  else if (k === 'o' || k === 'p') physKeyUp('power', 'btnPowerKey');
+  else if (k === 'm') physKeyUp('multifunction', 'btnMultifunction');
+  else if (k === 'q' || k === '-') physKeyUp('minus', 'btnMinus');
+  else if (k === 'e' || k === '=' || k === '+') physKeyUp('plus', 'btnPlus');
+  else if (k === 'c') physKeyUp('custom', 'btnCustom');
+  else if (k === 'a') physKeyUp('turn_left', 'btnTurnL');
+  else if (k === 'd') physKeyUp('turn_right', 'btnTurnR');
+  else if (k === 'x') physKeyUp('hazard', 'btnHazard');
+  else if (k === 'h') hornStop();
+  else if (e.code === 'Space') { e.preventDefault(); physKeyUp('brake', 'btnBrake'); }
+});
+
+function scheduleTelemetry() {
+  throttleActive = false;
+  document.getElementById('lblSpeed').textContent = document.getElementById('slSpeed').value;
+  document.getElementById('lblVolt').textContent = Number(document.getElementById('slVolt').value).toFixed(1) + ' V';
+  document.getElementById('lblPower').textContent = document.getElementById('slPower').value + ' W';
+  clearTimeout(telTimer);
+  telTimer = setTimeout(pushTelemetry, 65);
+}
+
+async function pushTelemetry() {
+  const payload = {
+    raw_speed_kmh: Number(document.getElementById('slSpeed').value),
+    voltage_v: Number(document.getElementById('slVolt').value),
+    power_w: Number(document.getElementById('slPower').value),
+    push_mode: document.getElementById('chkPush').checked,
+    gear_parking: document.getElementById('chkPark').checked,
+    ride_mode: Number(document.getElementById('rideModeSel').value),
+    inject_uart_voltage: document.getElementById('chkUartV').checked,
+    tft_page: currentTftPage,
+  };
+  try {
+    const st = await api('/api/telemetry', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    renderState(st);
+  } catch (e) {
+    console.warn('Telemetry update error:', e);
+  }
+}
+
+async function bootDis() {
+  const btn = document.getElementById('btnBoot');
+  btn.disabled = true; btn.textContent = 'FreeRTOS 启动中 (约 3~5 秒)...';
+  try {
+    const st = await api('/api/dis/boot?boot_ms=2500', { method: 'POST' });
+    renderState(st);
+  } catch (e) {
+    alert('启动失败: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '完整 FreeRTOS 启动 (RTT)';
+  }
+}
+
+async function toggleF7(enable) {
+  const res = await api('/api/ble/f7', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({enable})
+  });
+  renderState(res.state);
+}
+
+async function applyF1() {
+  const body = {
+    p_mode: Number(document.getElementById('pMode').value),
+    p_hz: Number(document.getElementById('pHz').value) || 4,
+    p_c1: document.getElementById('pC1').value,
+    p_c2: document.getElementById('pC2').value,
+    r_mode: Number(document.getElementById('rMode').value),
+    r_hz: Number(document.getElementById('rHz').value) || 4,
+    r_c1: document.getElementById('rC1').value,
+    r_c2: document.getElementById('rC2').value,
+  };
+  try {
+    const res = await api('/api/ble/f1', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(body)
+    });
+    renderState(res.state);
+  } catch (e) {
+    console.warn('F1 update skipped:', e);
+  }
+}
+
+function presetLighting(kind) {
+  if (kind === 'rainbow') {
+    document.getElementById('rMode').value = '4';
+    document.getElementById('rHz').value = '6';
+    document.getElementById('chkPark').checked = false;
+  } else if (kind === 'police') {
+    document.getElementById('rMode').value = '3';
+    document.getElementById('rHz').value = '5';
+    document.getElementById('rC1').value = '#ff1a1a';
+    document.getElementById('rC2').value = '#1a75ff';
+    document.getElementById('chkPark').checked = false;
+  } else if (kind === 'breath') {
+    document.getElementById('rMode').value = '2';
+    document.getElementById('rHz').value = '3';
+    document.getElementById('rC1').value = '#52e8ff';
+    document.getElementById('chkPark').checked = false;
+  }
+  pushTelemetry().then(() => applyF1());
+}
+
+async function sendRawBle(overrideHex) {
+  const hex = overrideHex || document.getElementById('rawBleHex').value;
+  document.getElementById('rawBleHex').value = hex;
+  const res = await api('/api/ble/send', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({hex_frame: hex})
+  });
+  renderState(res.state);
+}
+
+async function checkSn(overrideSn) {
+  const sn = overrideSn || document.getElementById('snInput').value;
+  document.getElementById('snInput').value = sn;
+  const r = await api('/api/car_type', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({sn_prefix: sn})
+  });
+  const box = document.getElementById('snResult');
+  box.style.display = 'block';
+  box.innerHTML =
+    `SN 前缀: <b>${r.sn}</b> | 固件家族: ${r.family} | 匹配结果: <b style="color:${r.found?'#6ee7b7':'#fca5a5'}">${r.found ? '支持 ✓' : '不在车型表中 ✗'}</b><br>` +
+    `表项大小: 0x${(r.entry_size||0).toString(16)} (${r.total_models||0} 条) | 支持前缀: ${(r.supported_prefixes||[]).slice(0,16).join(', ')}`;
+}
+
+async function runIapTest() {
+  const target = document.getElementById('iapTargetSelect').value;
+  const r = await api('/api/iap/test', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({target_name: target})
+  });
+  const box = document.getElementById('iapResult');
+  box.style.display = 'block';
+  const col = r.app_layer_accepted ? '#fcd34d' : '#6ee7b7';
+  box.innerHTML =
+    `宿主 DIS: <b>${r.host_firmware}</b> (${r.host_family})<br>` +
+    `目标固件: <b>${r.target_name}</b> | 解密标签: <b>${r.arm_decrypted_tag || r.target_tag}</b> | 状态码: <b>status=${r.status_code}</b><br>` +
+    `结论: <b style="color:${col}">${r.verdict}</b>`;
+}
+
+async function sendConsole() {
+  const inp = document.getElementById('consoleInput');
+  if (!inp.value.trim()) return;
+  const st = await api('/api/console', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({text: inp.value})
+  });
+  inp.value = '';
+  renderState(st);
+}
+
+async function uploadFw(inp) {
+  if (!inp.files.length) return;
+  const fd = new FormData();
+  fd.append('file', inp.files[0]);
+  try {
+    const r = await api('/api/upload', { method: 'POST', body: fd });
+    await refreshFirmwares();
+    if (r.state) renderState(r.state);
+    alert(`已热加载并启动自定义 ${r.kind} 固件: ${r.name} (${r.tag}, CRC/MD5=${r.crc_valid})`);
+  } catch (e) {
+    alert('上传失败: ' + e.message);
+  } finally {
+    inp.value = '';
+  }
+}
+
+// ===== Live ~15 FPS Real-ARM Hardware Tick Loop (Live FreeRTOS RGB/PWM/UART/FSM Sync!) =====
+// ZERO frontend blink or key timers: every LED blink, RGB frame, and menu UART event comes strictly from ACM32F403!
+let tftImgInFlight = false;
+let tftImgQueuedPage = null;
+function requestTftFrame(page) {
+  const img = document.getElementById('tftImg');
+  if (!img) return;
+  if (tftImgInFlight) {
+    tftImgQueuedPage = page;
+    return;
+  }
+  tftImgInFlight = true;
+  tftImgQueuedPage = null;
+  const done = () => {
+    tftImgInFlight = false;
+    if (tftImgQueuedPage !== null) {
+      const next = tftImgQueuedPage;
+      tftImgQueuedPage = null;
+      requestTftFrame(next);
+    }
+  };
+  img.onload = done;
+  img.onerror = done;
+  img.src = `/api/tft/frame.png?page=${encodeURIComponent(page)}&t=${Date.now()}`;
+}
+
+async function pollRgbLoop() {
+  if (rgbBusy || bootAnimPlaying) return;
+  rgbBusy = true;
+  try {
+    const r = await api('/api/rgb');
+    rgbFrameCounter++;
+    updateRtosButton(r.rtos_live, r.fsm_state);
+    const tag = r.rtos_live
+      ? (r.has_lighting_v14 ? 'FreeRTOS v14 实时' : 'FreeRTOS 原厂实时')
+      : (r.has_lighting_v14 ? (r.gear_parking ? 'v14 P档实时' : 'v14 行驶实时') : (r.gear_parking ? '原厂 P档' : '原厂 READY'));
+    applyRgbBars(r.rgb_leds, `${tag} #${rgbFrameCounter}`);
+    if (r.pwm) applyHwPwm(r.pwm);
+
+    if (typeof r.power_on === 'boolean') {
+      btnState.power_on = r.power_on;
+      const bez = document.getElementById('clusterBezel');
+      if (bez) bez.classList.toggle('power-off', !r.power_on);
+      const pwrBtn = document.getElementById('btnPowerKey');
+      if (pwrBtn) pwrBtn.classList.toggle('off', !r.power_on);
+    }
+    if (r.seglcd && r.seglcd.ram_hex && r.seglcd.ram_hex !== lastSegRamHex) {
+      lastSegRamHex = r.seglcd.ram_hex;
+      renderRealSegLcd(r.seglcd, !!r.clamped, !!r.gear_parking, !!r.push_mode);
+      const modeSel = document.getElementById('rideModeSel');
+      if (modeSel && r.ride_mode) modeSel.value = String(r.ride_mode);
+      const chkPark = document.getElementById('chkPark');
+      if (chkPark && typeof r.gear_parking === 'boolean') chkPark.checked = r.gear_parking;
+    }
+    if (typeof r.tft_rev === 'number' && r.tft_rev !== lastTftRev) {
+      lastTftRev = r.tft_rev;
+      if (r.tft_page) {
+        currentTftPage = r.tft_page;
+        for (const [pg, id] of Object.entries(TFT_TAB_IDS)) {
+          const el = document.getElementById(id);
+          if (el) el.className = (pg === currentTftPage) ? 'tab-active' : '';
+        }
+        requestTftFrame(currentTftPage);
+      }
+    }
+    if (r.key_event) {
+      document.getElementById('keyEventLatest').textContent = `[${r.key_event.button}] ${r.key_event.detail}`;
+      document.getElementById('keyEventTime').textContent = r.key_event.time;
+    }
+
+    if (r.rtos_live) {
+      if (r.insns !== undefined) {
+        document.getElementById('cpuStats').textContent =
+          `LIVE FreeRTOS | insns=${r.insns.toLocaleString()} | sim=${r.tick_ms}ms | SysTick=${r.systick} | PendSV=${r.pendsv}`;
+      }
+      if (r.rtt_tail && (rgbFrameCounter % 4 === 0)) {
+        const logEl = document.getElementById('rttLog');
+        if (logEl) {
+          const uartBlock = (r.uart_tx_recent && r.uart_tx_recent.length)
+            ? `\n--- DIS→TFT 01->23 实时串口帧 ---\n${r.uart_tx_recent.join('\n')}` : '';
+          const nearBottom = (logEl.scrollTop + logEl.clientHeight + 24) >= logEl.scrollHeight;
+          logEl.textContent = r.rtt_tail + uartBlock;
+          if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+        }
+      }
+    }
+  } catch (e) {
+    // ignore transient poll error while server restarts
+  } finally {
+    rgbBusy = false;
+  }
+}
+
+(async () => {
+  connectIoWs();
+  await refreshFirmwares();
+  const st = await api('/api/state');
+  renderState(st);
+  setInterval(pollRgbLoop, 65);
+  if (!(st.dis && st.dis.rtos_live)) {
+    playBootAnimation();
+  }
+})();
+</script>
+</body>
+</html>
