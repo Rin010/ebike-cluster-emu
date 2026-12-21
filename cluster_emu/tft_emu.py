@@ -61,6 +61,18 @@ V19_MENU_KEY_ADDR = 0x0C1DE92C       # v19.4 menu key handler(menu_code: 1/2/3/6
 V19_MENU_UART_RX_ADDR = 0x0C1DEA26   # v19.4 01->23 settings reply handler(proto_msg_ptr)
 V19_FLUSH_CB_ADDR = 0x0C1DEC00       # v19.4 flush_cb menu compositor
 
+# Real BES2600 Music Remote Control (AVRCP) firmware addresses (v341 / v19.4):
+MUSIC_REFRESH_ADDR = 0x0C034D08      # Periodic music UI refresh (title/artist/status/icon anim)
+MUSIC_KEY_HANDLER_ADDR = 0x0C035194  # Music key handler(0, code: 1=play/pause, 2=next, 3=prev, 6=exit)
+MUSIC_TITLE_SRAM = 0x200144A8        # 64-byte UTF-8 song title buffer
+MUSIC_ARTIST_SRAM = 0x20014468       # 64-byte UTF-8 artist buffer
+MUSIC_INIT_FLAG_SRAM = 0x2001445C    # 1-byte init guard inside 0x0C034D08
+MUSIC_AVRCP_PLAY_PAUSE = 0x0C0981E8  # AVRCP Play/Pause command
+MUSIC_AVRCP_NEXT = 0x0C098694        # AVRCP Next Track command
+MUSIC_AVRCP_PREV = 0x0C098564        # AVRCP Previous Track command
+MUSIC_GIF_ADDR = 0x0C188E6C          # Embedded 24-frame 200x100 GIF89a music visualizer @ (20, 40)
+MUSIC_GIF_SIZE = 74078
+
 # Real firmware UI views from the view dispatch table (0x0C040880..0x0C040948):
 # page_id -> (create_va, destroy_va, update_va)
 TFT_VIEWS: Dict[str, Tuple[int, int, Optional[int]]] = {
@@ -237,6 +249,11 @@ class TftEmulator:
         self._uart_polls: List[str] = []
         self._blit_count = 0
         self._active_page: Optional[str] = None
+        self._music_title: str = "未播放音乐"
+        self._music_artist: str = ""
+        self._avrcp_events: List[str] = []
+        self._music_gif_frames: Optional[List[Image.Image]] = None
+        self._music_gif_idx: int = 0
 
         # Track v17 widget digit/visibility mutations passively WITHOUT overriding LVGL!
         self._v17_digits: Dict[int, int] = {}
@@ -253,6 +270,10 @@ class TftEmulator:
             self._fn_printf: self._stub_ret0,
             self._fn_lv_log: self._stub_ret0,
         }
+        if not self._is_v342():
+            self._boundary_hooks[MUSIC_AVRCP_PLAY_PAUSE] = self._stub_avrcp_play_pause
+            self._boundary_hooks[MUSIC_AVRCP_NEXT] = self._stub_avrcp_next
+            self._boundary_hooks[MUSIC_AVRCP_PREV] = self._stub_avrcp_prev
         for h_addr in self._boundary_hooks:
             self.mu.hook_add(UC_HOOK_CODE, self._hook_boundary, begin=h_addr, end=h_addr)
 
@@ -510,6 +531,55 @@ class TftEmulator:
         }
         return pmap.get(pid, 0) & 0xFFFF
 
+    def _stub_avrcp_play_pause(self, mu: Uc) -> int:
+        self._avrcp_events.append("PLAY_PAUSE")
+        return 0
+
+    def _stub_avrcp_next(self, mu: Uc) -> int:
+        self._avrcp_events.append("NEXT")
+        return 0
+
+    def _stub_avrcp_prev(self, mu: Uc) -> int:
+        self._avrcp_events.append("PREV")
+        return 0
+
+    def set_music_info(self, title: str, artist: str) -> None:
+        """Write UTF-8 track title & artist into BES2600 SRAM buffers (0x200144A8 / 0x20014468)."""
+        self._music_title = title
+        self._music_artist = artist
+        if not self._is_v342():
+            tb = title.encode("utf-8")[:63] + b"\x00"
+            ab = artist.encode("utf-8")[:63] + b"\x00"
+            self.mu.mem_write(MUSIC_TITLE_SRAM, tb.ljust(64, b"\x00"))
+            self.mu.mem_write(MUSIC_ARTIST_SRAM, ab.ljust(64, b"\x00"))
+
+    def send_music_key(self, menu_code: int) -> List[str]:
+        """Execute REAL ARM BES2600 music key handler 0x0C035194(0, menu_code) and capture AVRCP calls."""
+        if self._is_v342():
+            return []
+        self._avrcp_events.clear()
+        self._switch_view("music")
+        self._call(MUSIC_KEY_HANDLER_ADDR, 0, int(menu_code) & 0xFF)
+        return list(self._avrcp_events)
+
+    def _load_music_gif_frames(self) -> List[Image.Image]:
+        """Lazily decode the firmware's own embedded 24-frame GIF89a visualizer at 0x0C188E6C."""
+        if self._music_gif_frames is not None:
+            return self._music_gif_frames
+        frames: List[Image.Image] = []
+        try:
+            raw = bytes(self.mu.mem_read(MUSIC_GIF_ADDR, MUSIC_GIF_SIZE))
+            if raw.startswith(b"GIF89a"):
+                gim = Image.open(io.BytesIO(raw))
+                n = getattr(gim, "n_frames", 1)
+                for idx in range(n):
+                    gim.seek(idx)
+                    frames.append(gim.convert("RGB"))
+        except Exception:
+            frames = []
+        self._music_gif_frames = frames
+        return frames
+
     def _stub_send_uart(self, mu: Uc) -> int:
         src = mu.reg_read(UC_ARM_REG_R0) & 0xFF
         dst = mu.reg_read(UC_ARM_REG_R1) & 0xFF
@@ -679,8 +749,15 @@ class TftEmulator:
         nos_status: Optional[int] = None,
         nos_pct: Optional[int] = None,
         ext_params: Optional[Dict[str, int]] = None,
+        music_title: Optional[str] = None,
+        music_artist: Optional[str] = None,
     ) -> TftState:
         """Update vehicle telemetry, run real ARM UI + v17 hooks, and render via real LVGL 8.x."""
+        if music_title is not None or music_artist is not None:
+            self.set_music_info(
+                music_title if music_title is not None else self._music_title,
+                music_artist if music_artist is not None else self._music_artist,
+            )
         if ext_params:
             for k, v in ext_params.items():
                 if k in self._ext and v is not None:
@@ -757,6 +834,12 @@ class TftEmulator:
             # 0x0C03E2D0 is the real periodic Power Panel refresh function (power kW / bar / STATUS / RANGE);
             # 0x0C040084 is only the key-event handler (cmp r1, #6 -> early return when r1==0).
             update_va = 0x0C03E2D0
+        elif self._active_page == "music" and not self._is_v342():
+            # 0x0C034D08 is the real periodic Music refresh function (title/artist/status/icon);
+            # 0x0C035194 is the key-event handler (invoked by send_music_key).
+            self.set_music_info(self._music_title, self._music_artist)
+            self.mu.mem_write(MUSIC_INIT_FLAG_SRAM, b"\x01")
+            update_va = MUSIC_REFRESH_ADDR
         if update_va is not None:
             self._call(update_va)
 
@@ -837,11 +920,27 @@ class TftEmulator:
 
         # Fast RGB565 LE -> RGB888 conversion (zero Pillow drawing — pure firmware pixels!)
         # Cache encoded PNG by (blit_count, fb_hash) so repeated GETs return in <0.1 ms.
-        cache_key = (self._blit_count, self._active_page)
+        is_music_playing = (
+            self._active_page == "music"
+            and not self._is_v342()
+            and self._ext.get("bt_music", 0) == 2
+        )
+        gif_frame_idx = 0
+        if is_music_playing:
+            frames = self._load_music_gif_frames()
+            if frames:
+                self._music_gif_idx = (self._music_gif_idx + 1) % len(frames)
+                gif_frame_idx = self._music_gif_idx
+        cache_key = (self._blit_count, self._active_page, gif_frame_idx if is_music_playing else -1)
         if getattr(self, "_png_cache_key", None) == cache_key and getattr(self, "_png_cache_bytes", None):
             return self._png_cache_bytes
         # Pillow's "BGR;16" unpacks little-endian RGB565 directly into (R, G, B).
         img = Image.frombytes("RGB", (TFT_WIDTH, TFT_HEIGHT), bytes(self.fb_rgb565), "raw", "BGR;16")
+        if is_music_playing:
+            frames = self._load_music_gif_frames()
+            if frames:
+                # Paste the firmware's own embedded 200x100 GIF89a visualizer at exact LVGL pos (20, 40)
+                img.paste(frames[gif_frame_idx], (20, 40))
         buf = io.BytesIO()
         img.save(buf, format="PNG", compress_level=1)
         out = buf.getvalue()

@@ -949,6 +949,26 @@
             <span id="lblNosPct" style="font-family:Consolas,monospace;min-width:38px;text-align:right;">100%</span>
           </div>
         </div>
+        <div class="sensor-item span2">
+          <div class="sensor-item-head">
+            <span><b>🎵 蓝牙音乐遥控 (AVRCP · 真实 ARM 0x0C035194 / 0x0C034D08)</b></span>
+            <span id="lblMusicState" style="font-family:Consolas,monospace;color:#38bdf8;">已暂停 · VOL 60%</span>
+          </div>
+          <div class="hb-row" style="align-items:center;gap:6px;">
+            <button id="btnMusicConn" class="hb-btn active-green" style="flex:0;padding:4px 8px;" onclick="sendMusic({action:musicState.connected?'disconnect':'connect'})">ᛒ 蓝牙音频</button>
+            <button class="hb-btn" style="flex:0;padding:4px 9px;" onclick="sendMusic({action:'prev'})" title="三击多功能键 / AVRCP 0x0C098564">⏮ 上一曲</button>
+            <button id="btnMusicPlay" class="hb-btn active" style="flex:1;padding:4px 10px;" onclick="sendMusic({action:'play_pause'})" title="单击多功能键 / AVRCP 0x0C0981E8">▶ 播放 / 暂停</button>
+            <button class="hb-btn" style="flex:0;padding:4px 9px;" onclick="sendMusic({action:'next'})" title="双击多功能键 / AVRCP 0x0C098694">⏭ 下一曲</button>
+            <button class="hb-btn" style="flex:0;padding:4px 8px;" onclick="sendMusic({action:'vol_down'})" title="音乐页按 [-] 键">🔉 -</button>
+            <button class="hb-btn" style="flex:0;padding:4px 8px;" onclick="sendMusic({action:'vol_up'})" title="音乐页按 [+] 键">🔊 +</button>
+            <button class="hb-btn" style="flex:0;padding:4px 8px;" onclick="setTftPage('music')" title="左屏切至原厂蓝牙音乐页">📺 音乐页</button>
+          </div>
+          <div class="row" style="gap:6px;margin-top:4px;font-size:11px;color:#94a3b8;">
+            <input id="inpMusicTitle" type="text" placeholder="曲名 (UTF-8)" value="夜曲 Nocturne" style="flex:1;min-width:90px;padding:3px 6px;border-radius:4px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:11px;" />
+            <input id="inpMusicArtist" type="text" placeholder="歌手" value="周杰伦" style="flex:0.8;min-width:70px;padding:3px 6px;border-radius:4px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:11px;" />
+            <button class="hb-btn" style="flex:0;padding:3px 8px;" onclick="sendMusic({title:document.getElementById('inpMusicTitle').value,artist:document.getElementById('inpMusicArtist').value})">同步曲目</button>
+          </div>
+        </div>
         <details class="sensor-item span2" style="cursor:pointer;">
           <summary style="font-size:11.5px;font-weight:700;color:#93c5fd;user-select:none;">⚙ 扩展总线与外设模拟 (MCU 辅助 / 多电池 / 导航 / NFC / 龙头锁 / 单位)</summary>
           <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
@@ -1459,6 +1479,8 @@ function renderState(st) {
     log.textContent = '等待发送 5A A5 帧...';
   }
 
+  if (st.music) renderMusicState(st.music);
+
   // RTT Log & CPU stats
   if (dis.stats) {
     const s = dis.stats;
@@ -1472,6 +1494,39 @@ function renderState(st) {
   }
 }
 
+let musicState = { connected: true, playing: false, title: '夜曲 Nocturne', artist: '周杰伦', volume: 60, last_avrcp: '' };
+
+function renderMusicState(m) {
+  if (!m) return;
+  musicState = { ...musicState, ...m };
+  const lbl = document.getElementById('lblMusicState');
+  if (lbl) {
+    const stText = !m.connected ? '未连接' : (m.playing ? '▶ 播放中' : '⏸ 已暂停');
+    const av = m.last_avrcp ? ` · ${m.last_avrcp}` : '';
+    lbl.textContent = `${stText} · VOL ${m.volume ?? 60}%${av}`;
+  }
+  const btnConn = document.getElementById('btnMusicConn');
+  if (btnConn) btnConn.className = 'hb-btn' + (m.connected ? ' active-green' : '');
+  const btnPlay = document.getElementById('btnMusicPlay');
+  if (btnPlay) {
+    btnPlay.className = 'hb-btn' + (m.playing ? ' active-green' : ' active');
+    btnPlay.textContent = m.playing ? '⏸ 暂停' : '▶ 播放';
+  }
+  const tEl = document.getElementById('inpMusicTitle');
+  const aEl = document.getElementById('inpMusicArtist');
+  if (tEl && document.activeElement !== tEl && m.title) tEl.value = m.title;
+  if (aEl && document.activeElement !== aEl && m.artist !== undefined) aEl.value = m.artist;
+}
+
+async function sendMusic(payload) {
+  try {
+    const st = await api('/api/music', { method: 'POST', body: JSON.stringify(payload) });
+    renderState(st);
+  } catch (e) {
+    console.warn('Music control error:', e);
+  }
+}
+
 function setTftPage(page) {
   currentTftPage = page;
   Object.entries(TFT_TAB_IDS).forEach(([p, id]) => {
@@ -1479,7 +1534,9 @@ function setTftPage(page) {
     if (el) el.className = (p === page) ? 'tab-active' : '';
   });
   if (lastState) renderButtonStates(btnState, lastState.telemetry || {});
-  if (!(ioWs && ioWs.readyState === WebSocket.OPEN)) {
+  if (typeof pushTelemetry === 'function') {
+    pushTelemetry();
+  } else if (!(ioWs && ioWs.readyState === WebSocket.OPEN)) {
     document.getElementById('tftImg').src = `/api/tft/frame.png?page=${page}&t=${Date.now()}`;
   }
 }

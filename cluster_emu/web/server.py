@@ -179,6 +179,24 @@ class SensorReq(BaseModel):
     action: Optional[str] = None            # "nfc_power" | "nfc_seat" | "incoming_call" | "hangup_call"
 
 
+class MusicReq(BaseModel):
+    action: Optional[str] = None            # "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "connect" | "disconnect" | "exit" | "set_track"
+    title: Optional[str] = None
+    artist: Optional[str] = None
+    connected: Optional[bool] = None
+    volume: Optional[int] = None
+    open_page: bool = True
+
+
+MUSIC_PLAYLIST: List[Tuple[str, str]] = [
+    ("夜曲 Nocturne", "周杰伦"),
+    ("Night Ride", "Synthwave FM"),
+    ("晴天 Sunny Day", "周杰伦"),
+    ("Electric Breeze", "City Pop 80s"),
+    ("稻香 Rice Field", "周杰伦"),
+]
+
+
 def _parse_hex_color(hex_str: str) -> bytes:
     s = hex_str.strip().lstrip("#")
     if len(s) != 6:
@@ -249,9 +267,13 @@ class EmulatorSession:
         self.seat_open: bool = False
         self.tcs_enabled: bool = True
         self.abs_enabled: bool = True
+        self.media_connected: bool = True
         self.media_playing: bool = False
         self.media_volume: int = 60
         self.media_track_idx: int = 0
+        self.media_title: str = MUSIC_PLAYLIST[0][0]
+        self.media_artist: str = MUSIC_PLAYLIST[0][1]
+        self.media_last_avrcp: str = ""
         self._pre_brake_power: int = 660
         self.key_events: List[Dict[str, str]] = []
 
@@ -629,6 +651,85 @@ class EmulatorSession:
                 pay = reply[7 : 7 + plen]
                 self.tft_emu.inject_uart_msg(src, dst, cmd, idx, pay)
 
+    def _apply_music_action(self, action: str, source: str = "UI") -> str:
+        """Execute stock BES2600 AVRCP music remote action via real ARM 0x0C035194 handler."""
+        arm_evs: List[str] = []
+        if action == "play_pause":
+            if self.tft_emu is not None:
+                arm_evs = self.tft_emu.send_music_key(1)
+            self.media_connected = True
+            self.media_playing = not self.media_playing
+            self.media_last_avrcp = "PLAY" if self.media_playing else "PAUSE"
+            tag = f"[ARM 0x0C035194->AVRCP {','.join(arm_evs) or self.media_last_avrcp}]"
+            return f"{tag} {source} -> {'播放' if self.media_playing else '暂停'}: {self.media_title} - {self.media_artist}"
+        if action == "next":
+            if self.tft_emu is not None:
+                arm_evs = self.tft_emu.send_music_key(2)
+            self.media_connected = True
+            self.media_track_idx = (self.media_track_idx + 1) % len(MUSIC_PLAYLIST)
+            self.media_title, self.media_artist = MUSIC_PLAYLIST[self.media_track_idx]
+            self.media_playing = True
+            self.media_last_avrcp = "NEXT"
+            tag = f"[ARM 0x0C035194->AVRCP {','.join(arm_evs) or 'NEXT'}]"
+            return f"{tag} {source} -> 下一曲: {self.media_title} - {self.media_artist}"
+        if action == "prev":
+            if self.tft_emu is not None:
+                arm_evs = self.tft_emu.send_music_key(3)
+            self.media_connected = True
+            self.media_track_idx = (self.media_track_idx - 1) % len(MUSIC_PLAYLIST)
+            self.media_title, self.media_artist = MUSIC_PLAYLIST[self.media_track_idx]
+            self.media_playing = True
+            self.media_last_avrcp = "PREV"
+            tag = f"[ARM 0x0C035194->AVRCP {','.join(arm_evs) or 'PREV'}]"
+            return f"{tag} {source} -> 上一曲: {self.media_title} - {self.media_artist}"
+        if action == "vol_up":
+            self.media_volume = min(100, self.media_volume + 10)
+            self.media_last_avrcp = f"VOL+ ({self.media_volume}%)"
+            return f"[AVRCP VOLUME UP] {source} -> 蓝牙音量 {self.media_volume}%"
+        if action == "vol_down":
+            self.media_volume = max(0, self.media_volume - 10)
+            self.media_last_avrcp = f"VOL- ({self.media_volume}%)"
+            return f"[AVRCP VOLUME DOWN] {source} -> 蓝牙音量 {self.media_volume}%"
+        if action == "disconnect":
+            self.media_connected = False
+            self.media_playing = False
+            self.media_last_avrcp = "DISCONNECTED"
+            return f"[AVRCP] {source} -> 断开蓝牙音频连接"
+        if action == "connect":
+            self.media_connected = True
+            self.media_last_avrcp = "CONNECTED"
+            return f"[AVRCP] {source} -> 已连接蓝牙音频 ({self.media_title})"
+        if action == "exit":
+            if self.tft_emu is not None:
+                self.tft_emu.send_music_key(6)
+            self.tft_page = "power"
+            self.media_last_avrcp = "EXIT"
+            return f"[ARM 0x0C035194 key=6] {source} -> 退出音乐页返回功率面板"
+        return f"[AVRCP] {source} -> 音乐状态已更新"
+
+    def set_music(self, req: MusicReq) -> Dict[str, Any]:
+        with self.lock:
+            if req.connected is not None:
+                self.media_connected = bool(req.connected)
+                if not self.media_connected:
+                    self.media_playing = False
+            if req.volume is not None:
+                self.media_volume = max(0, min(100, int(req.volume)))
+            if req.title is not None:
+                self.media_title = req.title.strip() or "未播放音乐"
+                self.media_connected = True
+            if req.artist is not None:
+                self.media_artist = req.artist.strip()
+            if req.open_page and req.action != "exit":
+                self.tft_page = "music"
+            if req.action:
+                detail = self._apply_music_action(req.action, "音乐遥控")
+                self._record_ev("AVRCP", req.action, detail)
+            else:
+                self._record_ev("AVRCP", "meta", f"更新曲目: {self.media_title} - {self.media_artist}")
+            self._refresh_outputs()
+            return self.snapshot()
+
     def _apply_multifunction_from_uart(self, gesture: str, menu_code: int) -> None:
         # On TFT v341 practical v19.4+, forward REAL menu_code (1/2/3/6) straight to BES2600 ARM 0x0C1DE92C!
         if self.tft_emu is not None and self.tft_emu.has_practical_menu and (
@@ -644,15 +745,13 @@ class EmulatorSession:
             self._record_ev(f"GPIO F2 → ARM menu={menu_code}", gesture, f"[TFT v19.4 原生菜单] 多功能键{g_cn} -> {state_cn}")
             return
 
-        tracks = ["Night Ride - Synth", "Electric Breeze", "City Synth", "City Cruise"]
         nav_pages = ["power", "music", "nav", "pin", "qr", "alert", "seat"]
         if gesture == "click":
             if self.tft_page == "call":
                 self.incoming_call = False
                 detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键单击 -> 接听蓝牙来电"
             elif self.tft_page == "music":
-                self.media_playing = not self.media_playing
-                detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键单击 -> {'播放' if self.media_playing else '暂停'}: {tracks[self.media_track_idx]}"
+                detail = self._apply_music_action("play_pause", f"多功能键单击(menu={menu_code})")
             else:
                 idx = (nav_pages.index(self.tft_page) + 1) % len(nav_pages) if self.tft_page in nav_pages else 0
                 self.tft_page = nav_pages[idx]
@@ -660,15 +759,11 @@ class EmulatorSession:
                     self._reset_pin_entry(1)
                 detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键单击 -> 翻页至 {self.tft_page}"
         elif gesture == "double":
-            self.media_track_idx = (self.media_track_idx + 1) % len(tracks)
-            self.media_playing = True
             self.tft_page = "music"
-            detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键双击 -> 下一曲 ({tracks[self.media_track_idx]})"
+            detail = self._apply_music_action("next", f"多功能键双击(menu={menu_code})")
         elif gesture == "triple":
             if self.tft_page == "music":
-                self.media_track_idx = (self.media_track_idx - 1) % len(tracks)
-                self.media_playing = True
-                detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键三击 -> 上一曲 ({tracks[self.media_track_idx]})"
+                detail = self._apply_music_action("prev", f"多功能键三击(menu={menu_code})")
             else:
                 self.tft_page = "nav"
                 detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键三击 -> 快捷切导航页"
@@ -677,6 +772,8 @@ class EmulatorSession:
                 self.incoming_call = False
                 self.tft_page = "power"
                 detail = f"[ARM UART 0x61 menu={menu_code}] 多功能键长按 -> 挂断来电返回功率面板"
+            elif self.tft_page == "music":
+                detail = self._apply_music_action("exit", f"多功能键长按(menu={menu_code})")
             else:
                 self.seat_open = False
                 self.tft_page = "power"
@@ -1094,10 +1191,12 @@ class EmulatorSession:
                     "charge_full": 1 if self.charger_state == "full" else 0,
                     "high_temp_warn": 1 if self.battery_temp_c > 40 else 0,
                     "low_temp_warn": 1 if self.battery_temp_c < 5 else 0,
-                    "bt_music": 1 if self.media_playing else 0,
+                    "bt_music": 2 if (self.media_connected and self.media_playing) else (1 if self.media_connected else 0),
                     "incoming_call": 1 if self.incoming_call else 0,
                     "position_beam": 1 if (self.low_beam or self.high_beam) else 0,
                 },
+                music_title=self.media_title if self.media_connected else "未播放音乐",
+                music_artist=self.media_artist if self.media_connected else "",
             )
             self.tft_rev += 1
 
@@ -1553,26 +1652,19 @@ class EmulatorSession:
                 self.tft_page = "power"
                 detail = "多媒体键长按 -> 跳过/关闭并返回功率面板"
             elif button == "media_play":
-                self.media_playing = not self.media_playing
                 self.tft_page = "music"
-                detail = f"AVRCP 播放: {tracks[self.media_track_idx]}" if self.media_playing else "AVRCP 暂停播放"
+                detail = self._apply_music_action("play_pause", "播放/暂停键")
             elif button == "media_prev":
-                self.media_track_idx = (self.media_track_idx - 1) % len(tracks)
-                self.media_playing = True
                 self.tft_page = "music"
-                detail = f"AVRCP 上一曲 -> {tracks[self.media_track_idx]}"
+                detail = self._apply_music_action("prev", "上一曲键")
             elif button == "media_next":
-                self.media_track_idx = (self.media_track_idx + 1) % len(tracks)
-                self.media_playing = True
                 self.tft_page = "music"
-                detail = f"AVRCP 下一曲 -> {tracks[self.media_track_idx]}"
+                detail = self._apply_music_action("next", "下一曲键")
             elif button == "vol_up":
-                self.media_volume = min(100, self.media_volume + 10)
-                detail = f"音量+ -> {self.media_volume}%"
+                detail = self._apply_music_action("vol_up", "音量+键")
                 need_refresh = False
             elif button == "vol_down":
-                self.media_volume = max(0, self.media_volume - 10)
-                detail = f"音量- -> {self.media_volume}%"
+                detail = self._apply_music_action("vol_down", "音量-键")
                 need_refresh = False
             elif button == "seat_open":
                 self.seat_open = not self.seat_open
@@ -1743,8 +1835,7 @@ class EmulatorSession:
                         self.incoming_call = False
                         detail = "多功能按键单击 -> 已接听蓝牙来电"
                     elif self.tft_page == "music":
-                        self.media_playing = not self.media_playing
-                        detail = f"多功能按键单击 -> {'播放' if self.media_playing else '暂停'}: {tracks[self.media_track_idx]}"
+                        detail = self._apply_music_action("play_pause", "多功能按键单击")
                     else:
                         idx = (nav_pages.index(self.tft_page) + 1) % len(nav_pages) if self.tft_page in nav_pages else 0
                         self.tft_page = nav_pages[idx]
@@ -1752,15 +1843,11 @@ class EmulatorSession:
                             self._reset_pin_entry(1)
                         detail = f"多功能按键单击 -> 翻页至 {self.tft_page}"
                 elif gesture == "double":
-                    self.media_track_idx = (self.media_track_idx + 1) % len(tracks)
-                    self.media_playing = True
                     self.tft_page = "music"
-                    detail = f"多功能按键双击 -> 下一曲 ({tracks[self.media_track_idx]})"
+                    detail = self._apply_music_action("next", "多功能按键双击")
                 elif gesture == "triple":
                     if self.tft_page == "music":
-                        self.media_track_idx = (self.media_track_idx - 1) % len(tracks)
-                        self.media_playing = True
-                        detail = f"多功能按键三击 -> 上一曲 ({tracks[self.media_track_idx]})"
+                        detail = self._apply_music_action("prev", "多功能按键三击")
                     else:
                         self.tft_page = "nav"
                         detail = "多功能按键三击 -> 快捷切至导航页 (nav)"
@@ -1769,6 +1856,8 @@ class EmulatorSession:
                         self.incoming_call = False
                         self.tft_page = "power"
                         detail = "多功能按键长按 -> 挂断来电并返回功率面板"
+                    elif self.tft_page == "music":
+                        detail = self._apply_music_action("exit", "多功能按键长按")
                     else:
                         self.seat_open = False
                         self.tft_page = "power"
@@ -1781,12 +1870,9 @@ class EmulatorSession:
                     detail = f"[{sym}] 键 ({gesture}) -> {self._pin_adjust_digit(delta)}"
                 elif self.tft_page == "music":
                     if gesture == "long":
-                        self.media_track_idx = (self.media_track_idx + delta) % len(tracks)
-                        self.media_playing = True
-                        detail = f"[{sym}] 键长按 -> {'下一曲' if delta > 0 else '上一曲'} ({tracks[self.media_track_idx]})"
+                        detail = self._apply_music_action("next" if delta > 0 else "prev", f"[{sym}] 键长按")
                     else:
-                        self.media_volume = max(0, min(100, self.media_volume + delta * 10))
-                        detail = f"[{sym}] 键单击 -> 蓝牙音量 {self.media_volume}%"
+                        detail = self._apply_music_action("vol_up" if delta > 0 else "vol_down", f"[{sym}] 键单击")
                         need_refresh = False
                 else:
                     if delta < 0 and not self.gear_parking and self.ride_mode == 1 and not self.push_mode and self.raw_speed_kmh <= 5.0:
@@ -2098,6 +2184,15 @@ class EmulatorSession:
                     "media_playing": self.media_playing,
                     "media_volume": self.media_volume,
                 },
+                "music": {
+                    "connected": self.media_connected,
+                    "playing": self.media_playing,
+                    "title": self.media_title if self.media_connected else "未播放音乐",
+                    "artist": self.media_artist if self.media_connected else "",
+                    "volume": self.media_volume,
+                    "track_idx": self.media_track_idx,
+                    "last_avrcp": self.media_last_avrcp,
+                },
                 "sensors": {
                     "kickstand_down": self.kickstand_down,
                     "seat_occupied": self.seat_occupied,
@@ -2267,6 +2362,13 @@ def create_app(assets_dir: Optional[Path] = None, live_rtos: bool = False) -> Fa
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    @app.post("/api/music")
+    def control_music(req: MusicReq):
+        try:
+            return session.set_music(req)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     @app.post("/api/key")
     def physical_key(req: PhysicalKeyReq):
         try:
@@ -2361,11 +2463,20 @@ def create_app(assets_dir: Optional[Path] = None, live_rtos: bool = False) -> Fa
                         frame.pop("uart_tx_recent", None)
 
                     cur_rev = frame.get("tft_rev")
-                    if isinstance(cur_rev, int) and cur_rev != last_tft_rev and session.tft_emu is not None:
+                    music_anim_tick = (
+                        session.tft_page == "music"
+                        and session.media_connected
+                        and session.media_playing
+                        and (frame_idx % 3 == 0)
+                    )
+                    if session.tft_emu is not None and (
+                        (isinstance(cur_rev, int) and cur_rev != last_tft_rev) or music_anim_tick
+                    ):
                         try:
                             png = session.render_tft_png(page=frame.get("tft_page"))
                             frame["tft_png_b64"] = base64.b64encode(png).decode("ascii")
-                            last_tft_rev = cur_rev
+                            if isinstance(cur_rev, int):
+                                last_tft_rev = cur_rev
                         except Exception:
                             pass
 
