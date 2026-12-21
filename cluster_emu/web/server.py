@@ -306,7 +306,7 @@ class EmulatorSession:
             "energy_recover": 1, "power_limit": 0, "max_pos_power": 1500, "max_neg_power": 500,
             "bat2_soc": 0, "bat3_soc": 0, "bat3_in_use": 0, "lead_acid": 0,
             "abnormal_charger": 0,
-            "bt_unlock": 1, "navi_status": 1, "navi_icon": 2,
+            "bt_unlock": 1, "navi_status": 0, "navi_icon": 2,
             "navi_step_m": 200, "navi_rem_m": 3800, "navi_rem_s": 540, "navi_total_m": 5000,
             "navi_lights": 2, "calling_sec": 0,
             "remote_on_cd": 0, "shutdown_cd": 0, "seat_open_sec": 0,
@@ -730,19 +730,79 @@ class EmulatorSession:
             self._refresh_outputs()
             return self.snapshot()
 
+    def _dispatch_tft_multifunction(self, gesture: str, menu_code: int) -> Tuple[bool, str]:
+        """Deliver real Multifunction menu_code (1/2/3/6) to BES2600 ARM 0x0C1DE92C / 0x0C045E98 and honor ARM page/AVRCP results."""
+        assert self.tft_emu is not None
+        # Keep music/BLE/navi params fresh inside TFT emulator before ARM 0x0C040084 / 0x0C1E1A56 reads them
+        self.tft_emu._ble_connected = bool(self.ble_connected)
+        self.tft_emu._ext["bt_music"] = (
+            2 if (self.media_connected and self.media_playing) else (1 if self.media_connected else 0)
+        )
+        self.tft_emu._ext["navi_status"] = int(self.ext_params.get("navi_status", 0))
+
+        was_open = self.tft_emu.is_menu_open()
+        was_mod = self.tft_emu.is_stealth_mod_active()
+        prev_page = self.tft_page
+        is_open, tx_frames = self.tft_emu.send_menu_key(menu_code)
+        self._bridge_tft_tx_to_dis(tx_frames)
+        req_page = self.tft_emu.consume_requested_page()
+        avrcp_evs = self.tft_emu.consume_avrcp_events()
+        now_mod = self.tft_emu.is_stealth_mod_active()
+
+        need_refresh = False
+        avrcp_desc: List[str] = []
+        for ev in avrcp_evs:
+            if ev == "PLAY_PAUSE":
+                self.media_connected = True
+                self.media_playing = not self.media_playing
+                self.media_last_avrcp = "PLAY" if self.media_playing else "PAUSE"
+                avrcp_desc.append(f"AVRCP {'播放' if self.media_playing else '暂停'}: {self.media_title}")
+                need_refresh = True
+            elif ev == "NEXT":
+                self.media_connected = True
+                self.media_track_idx = (self.media_track_idx + 1) % len(MUSIC_PLAYLIST)
+                self.media_title, self.media_artist = MUSIC_PLAYLIST[self.media_track_idx]
+                self.media_playing = True
+                self.media_last_avrcp = "NEXT"
+                avrcp_desc.append(f"AVRCP 下一曲: {self.media_title}")
+                need_refresh = True
+            elif ev == "PREV":
+                self.media_connected = True
+                self.media_track_idx = (self.media_track_idx - 1) % len(MUSIC_PLAYLIST)
+                self.media_title, self.media_artist = MUSIC_PLAYLIST[self.media_track_idx]
+                self.media_playing = True
+                self.media_last_avrcp = "PREV"
+                avrcp_desc.append(f"AVRCP 上一曲: {self.media_title}")
+                need_refresh = True
+
+        if req_page and req_page in TFT_VIEWS and req_page != self.tft_page:
+            self.tft_page = req_page
+            need_refresh = True
+
+        self.tft_rev += 1
+        g_cn = {1: "单击", 2: "双击", 3: "三击", 6: "长按"}.get(menu_code, gesture)
+        if was_mod is not None and now_mod is not None and now_mod != was_mod:
+            mode_txt = "Mod 模式已开启 (真实车速/功率/v19.4菜单)" if now_mod else "已切回隐身模式 (原厂布局/0.4kW/25码)"
+            return (True, f"[StealthMod ARM] 首页多功能键{g_cn} -> {mode_txt}")
+        if req_page and req_page != prev_page:
+            p_cn = {"music": "音乐控制页", "nav": "导航页", "power": "功率首页"}.get(req_page, req_page)
+            return (True, f"[BES2600 ARM 0x00240901] 多功能键{g_cn} -> 切换至{p_cn}")
+        if avrcp_desc:
+            return (True, f"[BES2600 ARM 0x0C035194] 多功能键{g_cn} -> {', '.join(avrcp_desc)}")
+        if is_open or was_open:
+            state_cn = "已进入/停留在菜单" if is_open else "已退出菜单"
+            return (False, f"[TFT v19.4 原生菜单] 多功能键{g_cn} -> {state_cn}")
+        if menu_code == 6 and prev_page == "power" and not self.media_connected and not self.ext_params.get("navi_status", 0):
+            return (False, "[BES2600 原厂 0x0C040084] 首页长按无响应 (蓝牙音乐未连接且未导航)")
+        return (need_refresh, f"[BES2600 ARM key={menu_code}] 多功能键{g_cn} -> {self.tft_page}")
+
     def _apply_multifunction_from_uart(self, gesture: str, menu_code: int) -> None:
-        # On TFT v341 practical v19.4+, forward REAL menu_code (1/2/3/6) straight to BES2600 ARM 0x0C1DE92C!
-        if self.tft_emu is not None and self.tft_emu.has_practical_menu and (
-            self.tft_page == "power" or self.tft_emu.is_menu_open()
+        # On BES2600 v341 / 0155 (Stock, v19.4, StealthMod), forward REAL menu_code (1/2/3/6) straight to ARM!
+        if self.tft_emu is not None and not self.tft_emu._is_v342() and (
+            self.tft_page in ("power", "music", "nav") or self.tft_emu.is_menu_open()
         ):
-            self.tft_page = "power"
-            was_open = self.tft_emu.is_menu_open()
-            is_open, tx_frames = self.tft_emu.send_menu_key(menu_code)
-            self._bridge_tft_tx_to_dis(tx_frames)
-            self.tft_rev += 1
-            g_cn = {1: "单击(确认/切换)", 2: "双击(下移)", 3: "三击(上移)", 6: "长按(进入/退出菜单)"}.get(menu_code, gesture)
-            state_cn = "已进入/停留在菜单" if is_open else ("已退出菜单返回首页" if was_open else "首页操作")
-            self._record_ev(f"GPIO F2 → ARM menu={menu_code}", gesture, f"[TFT v19.4 原生菜单] 多功能键{g_cn} -> {state_cn}")
+            _, detail = self._dispatch_tft_multifunction(gesture, menu_code)
+            self._record_ev(f"GPIO F2 → ARM menu={menu_code}", gesture, detail)
             return
 
         nav_pages = ["power", "music", "nav", "pin", "qr", "alert", "seat"]
@@ -1818,18 +1878,12 @@ class EmulatorSession:
                 need_refresh = False
 
             elif key == "multifunction":
-                if self.tft_emu is not None and self.tft_emu.has_practical_menu and (
-                    self.tft_page == "power" or self.tft_emu.is_menu_open()
+                if self.tft_emu is not None and not self.tft_emu._is_v342() and (
+                    self.tft_page in ("power", "music", "nav") or self.tft_emu.is_menu_open()
                 ):
                     code_map = {"click": 1, "double": 2, "triple": 3, "long": 6}
                     mc = code_map.get(gesture, 1)
-                    self.tft_page = "power"
-                    is_open, tx_frames = self.tft_emu.send_menu_key(mc)
-                    self._bridge_tft_tx_to_dis(tx_frames)
-                    self.tft_rev += 1
-                    g_cn = {1: "单击(确认/切换)", 2: "双击(下移)", 3: "三击(上移)", 6: "长按(进入/退出菜单)"}[mc]
-                    detail = f"[TFT v19.4 原生菜单] 多功能键{g_cn} -> {'菜单已打开' if is_open else '返回首页'}"
-                    need_refresh = False
+                    need_refresh, detail = self._dispatch_tft_multifunction(gesture, mc)
                 elif gesture == "click":
                     if self.tft_page == "call":
                         self.incoming_call = False

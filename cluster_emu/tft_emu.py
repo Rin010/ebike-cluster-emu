@@ -88,6 +88,20 @@ TFT_VIEWS: Dict[str, Tuple[int, int, Optional[int]]] = {
     "seat":        (0x0C036970, 0x0C036A84, 0x0C036AB8),  # Seat / Bucket Unclosed Alert screen
 }
 
+# Real BES2600 view IDs registered by 0x0C040480 into 0x2000C0B4 + (vid - 1) * 0x20:
+TFT_VIEW_IDS: Dict[str, int] = {
+    "power": 1,
+    "charging": 2,
+    "charge_done": 3,
+    "music": 4,
+    "nav": 6,
+    "pin": 7,
+    "qr": 10,
+    "seat": 11,
+    "alert": 16,
+    "call": 19,
+}
+
 
 def _decode_thumb_branch(data: bytes, base: int, va: int) -> int:
     """Decode a 32-bit Thumb-2 BL or B.W instruction at `va` to its target address."""
@@ -167,6 +181,8 @@ class TftEmulator:
         self._fn_get_tick_ms = 0x0C061934
         self._fn_get_tick_us = 0x0C05C734
         self._fn_send_uart = 0x0C046BD8
+        self._fn_set_param = 0x0C05002C
+        self._fn_stock_key_handler = 0x0C045E98
         self._fn_printf = 0x0C04FBEC
         self._fn_lv_log = _decode_thumb_branch(d, TFT_FLASH_BASE, 0x0C0BA9A4) if not self._is_v342() else 0x0C0C756C
 
@@ -229,7 +245,7 @@ class TftEmulator:
             "bat2_soc": 0, "bat3_soc": 0, "bat3_in_use": 0, "lead_acid": 0,
             "charging_status": 0, "charge_full": 0, "abnormal_charger": 0,
             "high_temp_warn": 0, "low_temp_warn": 0,
-            "bt_unlock": 1, "bt_music": 0, "navi_status": 1, "navi_icon": 2,
+            "bt_unlock": 1, "bt_music": 0, "navi_status": 0, "navi_icon": 2,
             "navi_step_m": 200, "navi_rem_m": 3800, "navi_rem_s": 540, "navi_total_m": 5000,
             "navi_lights": 2, "incoming_call": 0, "calling_sec": 0,
             "remote_on_cd": 0, "shutdown_cd": 0, "seat_open_sec": 0,
@@ -252,6 +268,8 @@ class TftEmulator:
         self._music_title: str = "未播放音乐"
         self._music_artist: str = ""
         self._avrcp_events: List[str] = []
+        self._view_overlay_flag: int = 0
+        self._requested_page: Optional[str] = None
         self._music_gif_frames: Optional[List[Image.Image]] = None
         self._music_gif_idx: int = 0
 
@@ -271,6 +289,7 @@ class TftEmulator:
             self._fn_lv_log: self._stub_ret0,
         }
         if not self._is_v342():
+            self._boundary_hooks[self._fn_set_param] = self._stub_set_param
             self._boundary_hooks[MUSIC_AVRCP_PLAY_PAUSE] = self._stub_avrcp_play_pause
             self._boundary_hooks[MUSIC_AVRCP_NEXT] = self._stub_avrcp_next
             self._boundary_hooks[MUSIC_AVRCP_PREV] = self._stub_avrcp_prev
@@ -340,12 +359,35 @@ class TftEmulator:
             return False
         return struct.unpack("<I", bytes(self.mu.mem_read(p2 + 4, 4)))[0] != 0
 
+    def is_stealth_mod_active(self) -> Optional[bool]:
+        """Return live g_mod_active flag for StealthMod TFT firmwares (None for non-Stealth)."""
+        if "StealthMod" not in self.fw.name or self._is_v342():
+            return None
+        return struct.unpack("<I", bytes(self.mu.mem_read(0x20029080, 4)))[0] != 0
+
+    def consume_requested_page(self) -> Optional[str]:
+        """Return and clear the page switch requested by real ARM set_param(0x00240901, 0/1)."""
+        req = self._requested_page
+        self._requested_page = None
+        return req
+
+    def consume_avrcp_events(self) -> List[str]:
+        """Return and clear AVRCP events fired by real ARM 0x0C035194 during key dispatch."""
+        evs = list(self._avrcp_events)
+        self._avrcp_events.clear()
+        return evs
+
     def send_menu_key(self, menu_code: int) -> Tuple[bool, List[bytes]]:
-        """Deliver real DIS->TFT Multifunction menu_code (1=click, 2=double, 3=triple, 6=long) to v19.4 ARM 0x0C1DE92C."""
-        if not self.has_practical_menu or menu_code not in (1, 2, 3, 6):
+        """Deliver real DIS->TFT Multifunction menu_code (1=click, 2=double, 3=triple, 6=long) to ARM key handler."""
+        if self._is_v342() or menu_code not in (1, 2, 3, 6):
             return (False, [])
+        if self._active_page is None:
+            self._switch_view("power")
         self._uart_polls.clear()
-        self._call(V19_MENU_KEY_ADDR, menu_code)
+        self._avrcp_events.clear()
+        self._requested_page = None
+        entry_va = V19_MENU_KEY_ADDR if self.has_practical_menu else self._fn_stock_key_handler
+        self._call(entry_va, menu_code)
         self._tick_ms += 100
         self.mu.mem_write(0x200196B8, struct.pack("<I", self._tick_ms & 0xFFFFFFFF))
         self._call(self._fn_lv_tick_inc, 100)
@@ -435,11 +477,12 @@ class TftEmulator:
             0x008C2301: 0 if self._abs_enabled else 1,            # abs_close_state (ABS 关闭)
             0x004C1301: self._ext["head_lock_disabled"],          # head_lock_status (龙头锁禁用图标)
             0x005C1701: self._ext["position_beam"],               # position_beam (绿色示廓灯图标)
-            0x00A82A01: 1 if self._ble_connected else 0,          # bt_music_connect_status (蓝牙音乐图标)
+            0x00A82A01: 1 if (self._ble_connected and self._ext.get("bt_music", 0) > 0) else 0,  # bt_music_connect_status (蓝牙音乐图标)
             0x00A02801: 1 if self._ble_connected else 0,          # bt_ble_connect_status
             0x00A42901: 1 if self._ble_connected else 0,          # bt_connect_status
             0x00BC2F01: self._ext["bt_unlock"],                   # bt_unlock_status
             0x00AC2B01: self._ext["bt_music"],                    # bt_music_status
+            0x00240901: self._view_overlay_flag,                  # Music/Navi view overlay switch flag
             # MCU driving assist & power limit (一.1 & 一.2)
             0x00300C01: self._ext["ramp_assist"],        # drive_ramp_assist (H)
             0x00D83601: self._ext["hdc_status"],         # hdc_status
@@ -464,7 +507,7 @@ class TftEmulator:
             0x00501401: self._ext["high_temp_warn"],     # high_temperature_warning
             0x00541501: self._ext["low_temp_warn"],      # low_temperature_warning
             # Navigation & Call & T-Box countdowns (三.1 & 三.2)
-            0x00B42D01: self._ext["navi_status"],        # bt_navi_status
+            0x00B42D01: 1 if (self._ext["navi_status"] or self._active_page == "nav") else 0,  # bt_navi_status
             0x01204702: self._ext["navi_icon"],          # bt_navi_icon_type
             0x01C05B04: self._ext["navi_step_m"],        # bt_navi_cur_step_diatance
             0x01F05E04: self._ext["navi_rem_m"],         # bt_navi_remaining_distance
@@ -530,6 +573,21 @@ class TftEmulator:
             ),
         }
         return pmap.get(pid, 0) & 0xFFFF
+
+    def _stub_set_param(self, mu: Uc) -> int:
+        pid = mu.reg_read(UC_ARM_REG_R0)
+        val = mu.reg_read(UC_ARM_REG_R1) & 0xFFFFFFFF
+        if pid == 0x00240901:
+            self._view_overlay_flag = 1 if val else 0
+            if val == 1:
+                if self._ext.get("navi_status", 0) == 1 and self._ble_connected:
+                    self._requested_page = "nav"
+                elif self._ext.get("bt_music", 0) in (1, 2) and self._ble_connected:
+                    self._requested_page = "music"
+            elif val == 0:
+                if self._active_page in ("music", "nav"):
+                    self._requested_page = "power"
+        return 0
 
     def _stub_avrcp_play_pause(self, mu: Uc) -> int:
         self._avrcp_events.append("PLAY_PAUSE")
@@ -634,6 +692,9 @@ class TftEmulator:
         scr = self._call(self._fn_disp_get_scr_act, disp)
         self._call(self._fn_obj_set_bg_color, scr, 0, 0)
         self._call(self._fn_init_topbar)
+        if not self._is_v342():
+            # Initialize the real 20-view descriptor table at 0x2000C0B4..0x2000C354 (create/destroy/on_key)
+            self._call(0x0C040480)
 
     def _switch_view(self, page: str) -> None:
         if page not in TFT_VIEWS:
@@ -649,6 +710,12 @@ class TftEmulator:
             # Reset cached PIN UI change-detectors so re-entering PIN view always draws fresh digits/cursor
             for cache_va in (0x20015064, 0x20004AAE, 0x20004AAC):
                 self.mu.mem_write(cache_va, b"\xFF\xFF")
+        if not self._is_v342():
+            # Keep real BES2600 active view stack (0x2000C070) synced for 0x0C030588() & 0x0C045E98()!
+            vid = TFT_VIEW_IDS.get(page, 1)
+            view_ptr = 0x2000C0B4 + (vid - 1) * 0x20
+            self.mu.mem_write(0x2000C070, struct.pack("<II", 1, view_ptr))
+            self._view_overlay_flag = 1 if page in ("music", "nav") else 0
         self._call(create_va)
         if page == "power" and not self._is_v342():
             # Hide global non-home topbar *(0x2001503C) when returning to Power Panel from Music/Nav/etc.
@@ -924,6 +991,7 @@ class TftEmulator:
             self._active_page == "music"
             and not self._is_v342()
             and self._ext.get("bt_music", 0) == 2
+            and not self.is_menu_open()
         )
         gif_frame_idx = 0
         if is_music_playing:
