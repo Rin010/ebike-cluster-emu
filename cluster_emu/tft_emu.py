@@ -397,22 +397,25 @@ class TftEmulator:
             0x00100401: self._clock_h,                   # Clock Hour
             0x00140501: self._clock_m,                   # Clock Minute
             0x005C1701: 1 if self._gps_signal > 0 else 0,   # GPS locked indicator
-            0x00CC3301: self._gps_signal,                   # gps_signal_intensity (0=none, 1=weak, 2=strong)
-            0x00D03401: self._gsm_signal,                   # gsm_signal_intensity (0..4)
+            # 0x0C040420: GPS C/N0 thresholds: <=11 none, 12..17 weak, >=18 strong
+            0x00CC3301: {0: 0, 1: 15, 2: 30}.get(self._gps_signal, 30),
+            # 0x0C040448: GSM CSQ thresholds: 0 none, 1..10 weak, 11..20 mid, >=21 strong
+            0x00D03401: {0: 0, 1: 5, 2: 15, 3: 22, 4: 31}.get(self._gsm_signal, 31),
             0x006C1B01: temp_raw,
             0x00F03C01: temp_raw,
             0x00E43901: temp_raw,
-            0x010C4301: self._gsm_signal,                   # 4G/GSM signal bars (0..4)
-            0x01104401: self._weather_type if self._weather_enabled else 0,
+            0x010C4301: self._weather_type if self._weather_enabled else 0xFF,  # Weather icon index (0..17)
+            0x01104401: 1 if self._weather_enabled else 0,                      # Weather valid flag
             0x01144501: ((self._weather_temp_c + 50) & 0xFF) if self._weather_enabled else 0xFF,
             # Real BES2600 Bluetooth TPMS (胎压传感器) parameters:
-            0x00C83201: 1 if self._tpms_enabled else 0,     # front_wheel_bt_tire_pressure_device_status
-            0x00F43D01: 1 if self._tpms_enabled else 0,     # rear_wheel_bt_tire_pressure_device_status
+            # device_status: 0=off/unpaired, 1=connecting (-- bar), 2=normal live data, 3=alarm live data
+            0x00C83201: (3 if self._tpms_alert else 2) if self._tpms_enabled else 0,
+            0x00F43D01: (3 if self._tpms_alert else 2) if self._tpms_enabled else 0,
             0x02206104: 1 if (self._tpms_enabled and self._tpms_alert) else 0,  # bt_tire_pressure_error_code
-            0x02406304: int(round(self._tpms_front_bar * 10)) & 0xFF,           # front_wheel_tire_pressure_value (0.1 bar)
-            0x02706604: int(round(self._tpms_rear_bar * 10)) & 0xFF,            # rear_wheel_tire_pressure_value (0.1 bar)
-            0x02306204: (self._tpms_front_temp_c + 50) & 0xFF,                  # front_wheel_temperature_value
-            0x02606504: (self._tpms_rear_temp_c + 50) & 0xFF,                   # rear_wheel_temperature_value
+            0x02406304: int(round(self._tpms_front_bar * 50)) & 0xFFFF,         # 0.02 bar/LSB (1.8 bar -> 90)
+            0x02706604: int(round(self._tpms_rear_bar * 50)) & 0xFFFF,          # 0.02 bar/LSB (2.2 bar -> 110)
+            0x02306204: (self._tpms_front_temp_c + 40) & 0xFFFF,                # temp + 40 offset (26 C -> 66)
+            0x02606504: (self._tpms_rear_temp_c + 40) & 0xFFFF,                 # temp + 40 offset (28 C -> 68)
             # Real BES2600 PIN-lock screen parameters (0x0C03CF10 / 0x0C03CD20):
             0x01A85802: self._pin_mode,                  # 1=开机密码, 6=座桶密码
             0x01A05702: (
